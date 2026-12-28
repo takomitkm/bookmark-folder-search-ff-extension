@@ -33,6 +33,10 @@ import {
   hhmmToMinutes,
   minutesToHhmm,
 } from "./core/settings.js";
+import {
+  buildNetscapeHtml,
+  bookmarksExportName,
+} from "./core/snapshot.js";
 
 const $ = (id) => document.getElementById(id);
 const el = {
@@ -1322,11 +1326,11 @@ const SETTINGS_GROUPS = [
     rows: () => [
       { control: "pull", label: "Schedule", opts: [["off", "Off"], ["daily", "Daily"], ["weekly", "Weekly"], ["monthly", "Monthly"]],
         get: () => state.settings.snapshotSchedule,
-        set: (v) => { state.settings.snapshotSchedule = v; saveSetting("snapshotSchedule", v); } },
+        set: (v) => { state.settings.snapshotSchedule = v; saveSetting("snapshotSchedule", v); rescheduleSnapshotAlarm(); } },
       { control: "stepper", label: "Time", min: 0, max: 1425, step: 15,
         fmt: (n) => minutesToHhmm(n),
         get: () => hhmmToMinutes(state.settings.snapshotTime),
-        set: (v) => { state.settings.snapshotTime = minutesToHhmm(v); saveSetting("snapshotTime", state.settings.snapshotTime); } },
+        set: (v) => { state.settings.snapshotTime = minutesToHhmm(v); saveSetting("snapshotTime", state.settings.snapshotTime); rescheduleSnapshotAlarm(); } },
       { control: "stepper", label: "Keep", min: 1, max: 30, step: 1,
         fmt: (n) => n + (n === 1 ? " copy" : " copies"),
         get: () => state.settings.snapshotRetention,
@@ -1344,11 +1348,13 @@ const SETTINGS_GROUPS = [
           const d = new Date(s);
           return Number.isNaN(d.getTime()) ? "Never" : exportStamp(d);
         } },
+      { control: "button", label: "Snapshot", action: "Snapshot now", run: snapshotNow },
     ],
   },
   {
     title: "Data",
     rows: () => [
+      { control: "button", label: "Bookmarks", action: "Export…", run: exportBookmarksHtml },
       { control: "button", label: "Settings file", action: "Export…", run: exportSettingsFile },
       { control: "button", label: "Import", caption: "A QBF settings file", action: "Import…", run: importSettingsFile },
       { control: "button", label: "Reset settings", action: "Reset", run: resetSettingsToDefaults },
@@ -1523,6 +1529,52 @@ function downloadJson(obj, filename) {
     if (a.parentNode) a.parentNode.removeChild(a);
     URL.revokeObjectURL(url);
   }, 3000);
+}
+
+/**
+ * Re-arm the daily snapshot alarm after a schedule change (QBF's
+ * rescheduleSnapshotAlarm): the alarm lives in the background, so the window
+ * just pokes it through a message.
+ */
+function rescheduleSnapshotAlarm() {
+  browser.runtime.sendMessage({ type: "qbf:rescheduleAlarm" }).catch(() => {});
+}
+
+/** Snapshot now: force-capture via the background, then refresh the view. */
+async function snapshotNow() {  settingsSay("Taking a snapshot…");
+  try {
+    const r = await browser.runtime.sendMessage({ type: "qbf:snapshotNow" });
+    await loadStorage();
+    if (settingsOpen) renderSettings();
+    const stamp = r && typeof r === "object" ? r.stamp : r;
+    settingsSay("Snapshot taken" + (stamp ? " — " + stamp : ""), "ok");
+  } catch {
+    settingsSay("Couldn't take the snapshot. Try again.", "err");
+  }
+}
+
+/** Export the full bookmark tree as Netscape HTML (Data group). */
+async function exportBookmarksHtml() {
+  settingsSay("Exporting bookmarks…");
+  try {
+    const tree = await browser.bookmarks.getTree();
+    const html = buildNetscapeHtml(tree);
+    const blob = new Blob([html], { type: "text/html" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = bookmarksExportName();
+    a.style.display = "none";
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => {
+      if (a.parentNode) a.parentNode.removeChild(a);
+      URL.revokeObjectURL(url);
+    }, 3000);
+    settingsSay("Bookmarks exported", "ok");
+  } catch {
+    settingsSay("Couldn't export bookmarks. Try again.", "err");
+  }
 }
 
 function exportSettingsFile() {

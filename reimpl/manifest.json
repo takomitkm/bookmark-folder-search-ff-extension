@@ -23,8 +23,10 @@
     "history",
     "sessions",
     "menus",
+    "alarms",
     "activeTab"
   ],
+  "optional_permissions": ["downloads"],
   "host_permissions": ["*://*/*"],
   "background": {
     "scripts": ["src/background.js"],

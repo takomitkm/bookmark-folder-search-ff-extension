@@ -56,6 +56,18 @@ import {
   minutesToHhmm,
   exportStamp,
 } from "../src/core/settings.js";
+import {
+  SNAPSHOT_ALARM_NAME,
+  SNAPSHOT_HTML_PREFIX,
+  isCaptureDue,
+  nextAlarmTime,
+  retentionClamp,
+  buildNetscapeHtml,
+  appendSettingsBundle,
+  snapshotKeys,
+  pruneKeys,
+  bookmarksExportName,
+} from "../src/core/snapshot.js";
 
 const TREE = [
   {
@@ -819,4 +831,170 @@ Deno.test("settings: close delay + time helpers", () => {
   assert.equal(minutesToHhmm(1440), "00:00");
   assert.equal(exportStamp(new Date(2026, 11, 29, 15, 7)), "2026.12.29, 03.07PM");
   assert.equal(exportStamp(new Date(2026, 0, 2, 0, 5)), "2026.01.02, 12.05AM");
+});
+
+// ---------------------------------------------------------------- snapshot
+
+const SNAP_TREE = [
+  {
+    id: "root________",
+    parentId: null,
+    type: "folder",
+    title: "",
+    children: [
+      {
+        id: "menu________",
+        parentId: "root________",
+        type: "folder",
+        title: "Bookmarks Menu",
+        dateAdded: 1700000000000,
+        children: [
+          { id: "m1", parentId: "menu________", type: "bookmark", title: "A & B", url: "https://a.example/?x=1&y=<2>", dateAdded: 1700000100000 },
+          { id: "m2", parentId: "menu________", type: "separator" },
+          { id: "m3", parentId: "menu________", type: "bookmark", title: "C", url: "https://c.example/", dateAdded: 1700000200000 },
+        ],
+      },
+      {
+        id: "toolbar_____",
+        parentId: "root________",
+        type: "folder",
+        title: "Bookmarks Toolbar",
+        dateGroupModified: 1700000300000,
+        children: [
+          {
+            id: "t1",
+            parentId: "toolbar_____",
+            type: "folder",
+            title: "Tools",
+            children: [
+              { id: "t1a", parentId: "t1", type: "bookmark", title: "wget", url: "https://wget.example/", dateAdded: 1700000400000 },
+            ],
+          },
+        ],
+      },
+    ],
+  },
+];
+
+Deno.test("snapshot: cadence throttle per schedule", () => {
+  const H = 3600000;
+  const now = 1_800_000_000_000;
+  assert.equal(isCaptureDue({ snapshotSchedule: "off" }, now), false);
+  assert.equal(isCaptureDue({ snapshotSchedule: "daily", snapshotLastRun: "" }, now), true);
+  // daily: 22h late = not due, 23h = due (QBF floor 24-1)
+  assert.equal(isCaptureDue({ snapshotSchedule: "daily", snapshotLastRun: new Date(now - 22 * H).toISOString() }, now), false);
+  assert.equal(isCaptureDue({ snapshotSchedule: "daily", snapshotLastRun: new Date(now - 23 * H).toISOString() }, now), true);
+  // weekly / monthly floors
+  assert.equal(isCaptureDue({ snapshotSchedule: "weekly", snapshotLastRun: new Date(now - 100 * H).toISOString() }, now), false);
+  assert.equal(isCaptureDue({ snapshotSchedule: "weekly", snapshotLastRun: new Date(now - 167 * H).toISOString() }, now), true);
+  assert.equal(isCaptureDue({ snapshotSchedule: "monthly", snapshotLastRun: new Date(now - 600 * H).toISOString() }, now), false);
+  assert.equal(isCaptureDue({ snapshotSchedule: "monthly", snapshotLastRun: new Date(now - 671 * H).toISOString() }, now), true);
+  // garbage lastRun -> due (never silently skip)
+  assert.equal(isCaptureDue({ snapshotSchedule: "daily", snapshotLastRun: "not-a-date" }, now), true);
+});
+
+Deno.test("snapshot: nextAlarmTime is today or tomorrow at snapshotTime", () => {
+  const now = new Date(2026, 11, 29, 5, 30, 0, 0); // 05:30 local
+  const today = nextAlarmTime("09:00", now);
+  const d1 = new Date(today);
+  assert.deepEqual([d1.getFullYear(), d1.getMonth(), d1.getDate(), d1.getHours(), d1.getMinutes()], [2026, 11, 29, 9, 0]);
+  const tmrw = nextAlarmTime("03:00", now); // 03:00 already past -> tomorrow
+  const d2 = new Date(tmrw);
+  assert.deepEqual([d2.getFullYear(), d2.getMonth(), d2.getDate(), d2.getHours(), d2.getMinutes()], [2026, 11, 30, 3, 0]);
+  // bogus time string falls back to 03:00
+  const d3 = new Date(nextAlarmTime("bogus", now));
+  assert.deepEqual([d3.getDate(), d3.getHours()], [30, 3]);
+});
+
+Deno.test("snapshot: retention clamp", () => {
+  assert.equal(retentionClamp(3), 3);
+  assert.equal(retentionClamp(0), 1);
+  assert.equal(retentionClamp(99), 30);
+  assert.equal(retentionClamp("7"), 7);
+  assert.equal(retentionClamp(null, 3), 3);
+  assert.equal(retentionClamp(undefined), 3);
+  assert.equal(retentionClamp(""), 3);
+  assert.equal(retentionClamp("bogus"), 3);
+  assert.equal(retentionClamp(4.6), 5);
+});
+
+Deno.test("snapshot: Netscape HTML structure and escaping", () => {
+  const html = buildNetscapeHtml(SNAP_TREE);
+  assert.ok(html.startsWith("<!DOCTYPE NETSCAPE-Bookmark-file-1>"));
+  assert.ok(html.includes('<META HTTP-EQUIV="Content-Type" CONTENT="text/html; charset=UTF-8">'));
+  assert.ok(/<DT><H3 ADD_DATE="1700000000">Bookmarks Menu<\/H3>/.test(html));
+  assert.ok(html.includes(' PERSONAL_TOOLBAR_FOLDER="true"'));
+  // URL escaping (& < > ")
+  assert.ok(html.includes('HREF="https://a.example/?x=1&amp;y=&lt;2&gt;"'));
+  assert.ok(html.includes("<DT><A"));
+  // separator
+  assert.ok(html.includes("<HR>"));
+  // nested folder + indentation (4 spaces per level; top-level roots at 0)
+  assert.ok(html.includes('    <DT><H3>Tools</H3>'));
+  // dates in epoch seconds
+  assert.ok(html.includes('ADD_DATE="1700000100"'));
+  assert.ok(html.includes('LAST_MODIFIED="1700000300"'));
+  // no raw root <DL> before the first header (invisible root has no H3)
+  assert.ok(!html.includes("<DT><H3></H3>"));
+});
+
+Deno.test("snapshot: settings bundle wraps base64 comment", () => {
+  const html = buildNetscapeHtml(SNAP_TREE);
+  const bundled = appendSettingsBundle(html, '{"snapshotSchedule":"daily"}');
+  assert.ok(bundled.startsWith(html));
+  assert.ok(bundled.includes("<!--QBF-SETTINGS-START"));
+  assert.ok(bundled.includes("QBF-SETTINGS-END-->"));
+  // the base64 payload round-trips
+  const m = /QBF-SETTINGS-START\n([\s\S]*?)\nQBF-SETTINGS-END/.exec(bundled);
+  assert.ok(m);
+  const bin = atob(m[1]);
+  const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
+  assert.equal(new TextDecoder().decode(bytes), '{"snapshotSchedule":"daily"}');
+  // non-Latin1 content survives
+  const bundled2 = appendSettingsBundle("", '{"a":"中文"}');
+  const m2 = /QBF-SETTINGS-START\n([\s\S]*?)\nQBF-SETTINGS-END/.exec(bundled2);
+  const bytes2 = Uint8Array.from(atob(m2[1]), (c) => c.charCodeAt(0));
+  assert.equal(new TextDecoder().decode(bytes2), '{"a":"中文"}');
+});
+
+Deno.test("snapshot: keys + pruning lexicographic with settings cleanup", () => {
+  const k = snapshotKeys("2026.12.29, 03.07AM", true);
+  assert.equal(k.htmlKey, SNAPSHOT_HTML_PREFIX + "2026.12.29, 03.07AM.html");
+  assert.equal(k.settingsKey, "qbfSnapshotSettings_2026.12.29, 03.07AM.json");
+  assert.equal(snapshotKeys("x", false).settingsKey, null);
+  assert.equal(SNAPSHOT_ALARM_NAME, "qbf-snapshot");
+
+  const all = [
+    "qbfSnapshot_2026.12.25, 03.00AM.html",
+    "qbfSnapshotSettings_2026.12.25, 03.00AM.json",
+    "qbfSnapshot_2026.12.26, 03.00AM.html",
+    "qbfSnapshot_2026.12.27, 03.00AM.html",
+    "qbfSnapshot_2026.12.28, 03.00AM.html",
+    "recentFolders",
+    "homeFolder",
+  ];
+  // keep 3 of 4 html snapshots -> prune the oldest + its settings json
+  const rm = pruneKeys(all, 3);
+  assert.deepEqual(rm, [
+    "qbfSnapshot_2026.12.25, 03.00AM.html",
+    "qbfSnapshotSettings_2026.12.25, 03.00AM.json",
+  ]);
+  // under retention -> nothing
+  assert.deepEqual(pruneKeys(all, 10), []);
+  assert.deepEqual(pruneKeys([], 3), []);
+  // the current capture's key is excluded from candidates (5 html, retention 3,
+  // current = the 28th -> 4 candidates, prune 1 to leave 3 kept + current)
+  const five = [
+    "qbfSnapshot_2026.12.24, 03.00AM.html",
+    "qbfSnapshot_2026.12.25, 03.00AM.html",
+    "qbfSnapshot_2026.12.26, 03.00AM.html",
+    "qbfSnapshot_2026.12.27, 03.00AM.html",
+    "qbfSnapshot_2026.12.28, 03.00AM.html",
+  ];
+  const rm2 = pruneKeys(five, 3, ["qbfSnapshot_2026.12.28, 03.00AM.html"]);
+  assert.deepEqual(rm2, ["qbfSnapshot_2026.12.24, 03.00AM.html"]);
+});
+
+Deno.test("snapshot: export file name uses the QBF stamp", () => {
+  assert.equal(bookmarksExportName(new Date(2026, 11, 29, 15, 7)), "2026.12.29, 03.07PM - QBF Bookmarks.html");
 });
