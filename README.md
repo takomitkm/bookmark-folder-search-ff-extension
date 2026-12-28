@@ -20,7 +20,7 @@
 
 | Phase | 内容 | 状态 |
 |---|---|---|
-| 1 | 样本与 Manifest 审计 | 进行中 |
+| 1 | 样本与 Manifest 审计 | ✅ 完成 → [docs/phase1-sample-manifest-audit.md](docs/phase1-sample-manifest-audit.md) |
 | 2 | Firefox 原生 API 覆盖审计 | 未开始 |
 | 3 | QBF 独有行为逆向 | 未开始 |
 | 4 | 动态验证 | 未开始 |
