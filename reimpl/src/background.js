@@ -115,6 +115,19 @@ browser.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       .catch((e) => sendResponse({ ok: false, error: String(e) }));
     return true;
   }
+  if (msg.type === "qbf:devOpenPage") {
+    // Dev/verification hook: open one of the extension's own pages as a tab so
+    // BiDi can drive its DOM (HANDOFF §5.2). Harmless in production use.
+    const page = msg.page === "quicksave" ? "quicksave.html" : "window.html";
+    try {
+      const t = browser.tabs.create({ url: browser.runtime.getURL(page), active: false });
+      t.then((tab) => sendResponse({ ok: true, tabId: tab && tab.id }))
+        .catch((e) => sendResponse({ ok: false, error: String(e) }));
+    } catch (e) {
+      sendResponse({ ok: false, error: String(e) });
+    }
+    return true;
+  }
   return undefined;
 });
 

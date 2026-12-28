@@ -20,11 +20,25 @@ import {
   filterTabs,
   groupTabsByWindow,
 } from "./core/history.js";
+import {
+  SETTINGS_DEFAULTS,
+  pinnedRowIds,
+  recentBandIds,
+  movePin,
+  effectiveHome,
+  validateSettings,
+  buildSettingsExport,
+  importSettings,
+  exportStamp,
+  hhmmToMinutes,
+  minutesToHhmm,
+} from "./core/settings.js";
 
 const $ = (id) => document.getElementById(id);
 const el = {
   backBtn: $("backBtn"),
   modeBtns: Array.from(document.querySelectorAll(".mode-btn")),
+  settingsBtn: $("settingsBtn"),
   titleRow: $("titleRow"),
   title: $("title"),
   tagChips: $("tagChips"),
@@ -33,6 +47,7 @@ const el = {
   sortSel: $("sortSel"),
   selectedPath: $("selectedPath"),
   list: $("list"),
+  settingsView: $("settingsView"),
   status: $("status"),
   undoBtn: $("undoBtn"),
   removeBtn: $("removeBtn"),
@@ -54,6 +69,10 @@ const state = {
   recent: [],
   usage: {},
   home: null,
+  homePinIndex: 0,
+  quickLinks: [],
+  bandsFolded: { pinned: false, recent: false, library: false },
+  settings: { ...SETTINGS_DEFAULTS },
   tab: null,
   existing: [],
   selectedFolderId: null,
@@ -63,6 +82,8 @@ const state = {
   tags: [],
   originalTags: "",
   saving: false,
+  armedFolderId: null, // "second Return" confirm state (qsEnterAutoSave off)
+  closeTimer: null,
   // find
   findQuery: "",
   scope: "both",
@@ -88,8 +109,9 @@ function setStatus(text, kind = "") {
 }
 
 function selectedFolder() {
-  if (state.mode === "save") return state.list[state.sel] || null;
-  return null;
+  if (state.mode !== "save") return null;
+  const cur = state.list[state.sel];
+  return cur && cur.id ? cur : null;
 }
 
 // ------------------------------------------------------------------ index
@@ -108,10 +130,17 @@ async function loadStorage() {
       "recentFolders",
       "folderUsageCounts",
       "homeFolder",
+      "homePinIndex",
+      "quickLinks",
+      ...Object.keys(SETTINGS_DEFAULTS),
     ]);
     state.recent = s.recentFolders || [];
     state.usage = s.folderUsageCounts || {};
     state.home = s.homeFolder || null;
+    state.homePinIndex = typeof s.homePinIndex === "number" && s.homePinIndex >= 0 ? s.homePinIndex : 0;
+    state.quickLinks = Array.isArray(s.quickLinks) ? s.quickLinks : [];
+    const validated = validateSettings(s);
+    for (const [k, v] of Object.entries(validated)) state.settings[k] = v;
   } catch {
     // defaults already set
   }
@@ -272,6 +301,12 @@ async function doUndo() {
   try {
     if (action.kind === "close_tab") {
       await browser.tabs.create({ url: action.tab.url, active: false });
+    } else if (action.kind === "pins_reorder") {
+      await undoPinsReorder(action);
+    } else if (action.kind === "home_change") {
+      await undoHomeChange(action);
+    } else if (action.kind === "settings_reset") {
+      await undoSettingsReset(action);
     } else {
       await reverseAction(api, action);
     }
@@ -346,6 +381,7 @@ async function doSave(keepOpen) {
         // ignore
       }
       state.selectedFolderId = folder.id;
+      state.armedFolderId = null;
       setStatus("Saved", "ok");
       saved = true;
     }
@@ -356,7 +392,34 @@ async function doSave(keepOpen) {
   } finally {
     state.saving = false;
   }
-  if (saved && keepOpen) el.search.focus();
+  if (saved) {
+    if (keepOpen) el.search.focus();
+    else armAutoClose(state.settings.saveCloseDelay);
+  }
+}
+
+/**
+ * Auto-close after a save (QBF's closer): the window closes `delay` ms after
+ * the save unless a key press cancels it first. Any keydown on the document
+ * cancels the pending close (one global capture listener).
+ */
+function armAutoClose(delay) {
+  disarmAutoClose();
+  const ms = Math.max(0, Math.min(3000, Number(delay) || 0));
+  if (ms <= 0) return;
+  state.closeTimer = setTimeout(() => {
+    state.closeTimer = null;
+    globalThis.close();
+  }, ms);
+  document.addEventListener("keydown", disarmAutoClose, { capture: true, once: true });
+}
+
+function disarmAutoClose() {
+  if (state.closeTimer) {
+    clearTimeout(state.closeTimer);
+    state.closeTimer = null;
+    document.removeEventListener("keydown", disarmAutoClose, { capture: true });
+  }
 }
 
 async function doRemoveBookmark() {
@@ -375,6 +438,130 @@ async function doRemoveBookmark() {
     await updateUndoButton();
   } catch (e) {
     setStatus("Couldn't delete. " + (e && e.message ? e.message : String(e)), "err");
+  }
+}
+
+// ------------------------------------------------------------------ pins / home
+
+const ROOT_IDS = new Set(["0", "root________", "menu________", "toolbar_____", "unfiled_____", "mobile______"]);
+
+function isPinned(folderId) {
+  return state.quickLinks.some((r) => r && r.id === folderId);
+}
+
+async function persistPins() {
+  try {
+    await browser.storage.local.set({
+      quickLinks: state.quickLinks,
+      homePinIndex: state.homePinIndex,
+    });
+  } catch {
+    // storage failure must not hide the pin change
+  }
+}
+
+/** Toggle a folder's pin (roots cannot be pinned; Home is always pinned). */
+async function togglePin(folderId) {
+  const home = effectiveHome(state.home, state.folders);
+  if (home && home.id === folderId && isPinned(folderId)) {
+    setStatus("Home is always pinned");
+    return;
+  }
+  if (ROOT_IDS.has(folderId)) return;
+  const before = state.quickLinks.slice();
+  const beforeHome = state.homePinIndex;
+  if (isPinned(folderId)) {
+    state.quickLinks = state.quickLinks.filter((r) => r && r.id !== folderId);
+  } else {
+    const f = state.byId.get(folderId);
+    state.quickLinks.push({ id: folderId, path: (f && f.path) || "" });
+  }
+  await persistPins();
+  state.undo.push({ kind: "pins_reorder", quickLinks: before, homePinIndex: beforeHome });
+  render();
+}
+
+/** Set a folder as Home. */
+async function setHomeFolder(folderId) {
+  const f = state.byId.get(folderId);
+  if (!f) return;
+  const before = state.home;
+  state.home = { id: folderId, path: f.path || f.title || "" };
+  try {
+    await browser.storage.local.set({ homeFolder: state.home });
+  } catch {
+    // ignore
+  }
+  state.undo.push({ kind: "home_change", prevHome: before });
+  setStatus("Home: " + (state.home.path || state.home.title || ""), "ok");
+  render();
+}
+
+/**
+ * Apply a pin-band order (array of folder ids, Home included) produced by a
+ * move; records a pins_reorder undo. Returns false when nothing moved.
+ */
+async function applyPinMove(folderId, delta) {
+  const home = effectiveHome(state.home, state.folders);
+  const next = movePin(state.quickLinks, home, state.folders, state.homePinIndex, folderId, delta);
+  if (!next) return false;
+  const before = state.quickLinks.slice();
+  const beforeHome = state.homePinIndex;
+  state.quickLinks = next.quickLinks;
+  state.homePinIndex = next.homePinIndex;
+  await persistPins();
+  state.undo.push({ kind: "pins_reorder", quickLinks: before, homePinIndex: beforeHome });
+  render();
+  return true;
+}
+
+async function undoPinsReorder(action) {
+  state.quickLinks = (action.quickLinks || []).slice();
+  state.homePinIndex = typeof action.homePinIndex === "number" ? action.homePinIndex : 0;
+  await persistPins();
+}
+
+async function undoHomeChange(action) {
+  state.home = action.prevHome || null;
+  try {
+    await browser.storage.local.set({ homeFolder: state.home });
+  } catch {
+    // ignore
+  }
+}
+
+function rowIsPinned(folderId) {
+  const home = effectiveHome(state.home, state.folders);
+  const pinned = pinnedRowIds(state.quickLinks, home, state.folders, state.homePinIndex);
+  return pinned.includes(folderId);
+}
+
+/**
+ * "Confirm with a second Return" (qsEnterAutoSave off): the first Enter on a
+ * folder only chooses it (path bar names it), the second saves.
+ */
+function enterIntentSave() {
+  if (state.settings.qsEnterAutoSave) return true;
+  return state.selectedFolderId != null && state.armedFolderId === state.selectedFolderId;
+}
+
+function markArmedRow() {
+  if (state.settings.qsEnterAutoSave || !state.armedFolderId) return;
+  const i = state.list.findIndex((r) => r && r.id === state.armedFolderId);
+  if (i >= 0) {
+    const row = el.list.querySelector('.row[data-idx="' + i + '"]');
+    if (row) row.classList.add("armed");
+  }
+}
+
+// ------------------------------------------------------------------ settings storage helpers
+
+async function saveSetting(key, value) {
+  state.settings[key] = value;
+  try {
+    await browser.storage.local.set({ [key]: value });
+  } catch {
+    // storage failure must not hide the change
   }
 }
 
@@ -699,22 +886,81 @@ function renderHistory() {
 
 function renderSave() {
   const q = el.search.value.trim();
-  let rows;
   if (q) {
-    rows = rankFolders(q, state.folders, state.usage).slice(0, 30).map((r) => r.folder);
-  } else {
-    rows = state.folders.slice(0, 300);
-  }
-  state.list = rows;
-  if (state.sel < 0 || state.sel >= rows.length) state.sel = 0;
-  if (!rows.length) {
-    const d = document.createElement("div");
-    d.className = "empty";
-    d.textContent = q ? "No folders match" : "No folders";
-    el.list.appendChild(d);
+    const rows = rankFolders(q, state.folders, state.usage).slice(0, 30).map((r) => r.folder);
+    state.list = rows;
+    if (state.sel < 0 || state.sel >= rows.length) state.sel = 0;
+    if (!rows.length) {
+      const d = document.createElement("div");
+      d.className = "empty";
+      d.textContent = "No folders match";
+      el.list.appendChild(d);
+      return;
+    }
+    el.list.appendChild(renderFolderRows(rows, false));
     return;
   }
-  el.list.appendChild(renderFolderRows(rows, !q));
+  // No query: the tree as three bands — Pinned (Home + quickLinks), Recent
+  // (up to 3), Library (all folders). Band headers fold their band; the
+  // selection walks rows across bands.
+  const home = effectiveHome(state.home, state.folders);
+  const pinned = pinnedRowIds(state.quickLinks, home, state.folders, state.homePinIndex);
+  const recents = recentBandIds(state.recent, pinned, state.folders);
+  const byId = state.byId;
+  state.list = [];
+  const frag = document.createDocumentFragment();
+  const pushBand = (band, label, ids) => {
+    if (!ids.length && band === "pinned") return; // no pins -> no headers at all
+    const folded = state.bandsFolded[band];
+    const hdr = document.createElement("div");
+    hdr.className = "row row-head band-header" + (folded ? "" : " expanded");
+    hdr.dataset.band = band;
+    hdr.setAttribute("role", "option");
+    hdr.setAttribute("aria-expanded", folded ? "false" : "true");
+    hdr.textContent = (folded ? "▸ " : "▾ ") + label;
+    frag.appendChild(hdr);
+    state.list.push({ kind: "band", band });
+    if (folded) return;
+    for (const id of ids) {
+      const f = byId.get(id);
+      if (!f) continue;
+      const idx = state.list.length;
+      const row = document.createElement("div");
+      row.className = "row band-row" + (idx === state.sel ? " selected" : "");
+      row.setAttribute("role", "option");
+      row.setAttribute("aria-selected", idx === state.sel ? "true" : "false");
+      row.dataset.idx = String(idx);
+      row.dataset.id = f.id;
+      if (band === "pinned") row.dataset.pinned = "1";
+      if (band === "recent") row.dataset.recent = "1";
+      if (home && id === home.id) row.dataset.home = "1";
+      row.title = f.path || f.title || "";
+      const name = document.createElement("span");
+      name.className = "row-name";
+      name.textContent = (home && id === home.id ? "⌂ " : "") + (f.title || "(untitled folder)");
+      const meta = document.createElement("span");
+      meta.className = "row-meta";
+      meta.textContent = f.path || "";
+      row.appendChild(name);
+      row.appendChild(meta);
+      frag.appendChild(row);
+      state.list.push(f);
+    }
+  };
+  pushBand("pinned", "Pinned", pinned);
+  pushBand("recent", "Recent", recents);
+  const libIds = state.folders.map((f) => f.id);
+  pushBand("library", "Library", libIds);
+  if (state.sel < 0 || state.sel >= state.list.length) state.sel = firstSelectable();
+  el.list.appendChild(frag);
+  markArmedRow();
+}
+
+function firstSelectable() {
+  for (let i = 0; i < state.list.length; i++) {
+    if (state.list[i] && state.list[i].id) return i;
+  }
+  return 0;
 }
 
 function renderFolderRows(rows, indented) {
@@ -788,11 +1034,611 @@ function renderFind() {
 function moveSel(delta) {
   const n = state.mode === "save" ? state.list.length : state.findResults.length;
   if (!n) return;
-  state.sel = Math.max(0, Math.min(n - 1, state.sel + delta));
+  let next = state.sel + delta;
+  if (state.mode === "save") {
+    // band headers are stops on the walk but never the destination folder
+    next = Math.max(0, Math.min(n - 1, next));
+    const entry = state.list[next];
+    if (entry && entry.kind === "band") {
+      // step past the header onto the next row in the walk direction
+      const step = delta >= 0 ? 1 : -1;
+      let j = next + step;
+      while (j >= 0 && j < n && state.list[j] && state.list[j].kind === "band") j += step;
+      if (j < 0 || j >= n) {
+        // walked into a folded band's edge: stay on the header
+        next = Math.max(0, Math.min(n - 1, next));
+      } else {
+        next = j;
+      }
+    }
+  } else {
+    next = Math.max(0, Math.min(n - 1, next));
+  }
+  state.sel = next;
   if (state.mode === "save") {
     const f = state.list[state.sel];
-    if (f) state.selectedFolderId = f.id;
+    if (f && f.id) {
+      state.selectedFolderId = f.id;
+      state.armedFolderId = null; // a walk re-chooses; the arm applies to one press
+    }
   }
+  render();
+}
+
+// ------------------------------------------------------------------ row context menu (Save)
+
+let menuEl = null;
+
+function closeSaveContextMenu() {
+  if (menuEl) {
+    menuEl.remove();
+    menuEl = null;
+  }
+  document.removeEventListener("click", closeSaveContextMenu, true);
+  document.removeEventListener("keydown", onMenuKey, true);
+}
+
+function onMenuKey(e) {
+  if (e.key === "Escape") {
+    e.preventDefault();
+    closeSaveContextMenu();
+  }
+}
+
+function openSaveContextMenu(x, y, folder) {
+  closeSaveContextMenu();
+  const menu = document.createElement("div");
+  menu.className = "ctx-menu";
+  menu.setAttribute("role", "menu");
+  const isHome = !!(state.home && state.home.id === folder.id);
+  const items = [];
+  if (isHome) {
+    items.push({ label: "Unpin", disabled: true }); // Home is always pinned
+  } else if (isPinned(folder.id)) {
+    items.push({ label: "Unpin", run: () => togglePin(folder.id) });
+  } else if (!ROOT_IDS.has(folder.id)) {
+    items.push({ label: "Pin", run: () => togglePin(folder.id) });
+  }
+  items.push({
+    label: "Set as Home",
+    disabled: isHome,
+    run: () => setHomeFolder(folder.id),
+  });
+  for (const item of items) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "ctx-item";
+    b.textContent = item.label;
+    b.disabled = !!item.disabled;
+    if (item.run) {
+      b.addEventListener("click", () => {
+        closeSaveContextMenu();
+        item.run();
+      });
+    }
+    menu.appendChild(b);
+  }
+  document.body.appendChild(menu);
+  menu.style.left = Math.min(x, globalThis.innerWidth - menu.offsetWidth - 8) + "px";
+  menu.style.top = Math.min(y, globalThis.innerHeight - menu.offsetHeight - 8) + "px";
+  menuEl = menu;
+  document.addEventListener("click", closeSaveContextMenu, true);
+  document.addEventListener("keydown", onMenuKey, true);
+}
+
+// ------------------------------------------------------------------ settings view
+
+let settingsOpen = false;
+
+function openSettings() {
+  settingsOpen = true;
+  el.settingsView.hidden = false;
+  document.querySelector(".main-view").hidden = true;
+  renderSettings();
+}
+
+function closeSettings() {
+  settingsOpen = false;
+  el.settingsView.hidden = true;
+  document.querySelector(".main-view").hidden = false;
+  render();
+  el.search.focus();
+}
+
+function toggleSettings() {
+  if (settingsOpen) closeSettings();
+  else openSettings();
+}
+
+/** Build one settings row; returns a DOM node or null for a hidden row. */
+function settingsRow(row) {
+  const wrap = document.createElement("div");
+  wrap.className = "set-row";
+  const label = document.createElement("label");
+  label.className = "set-label";
+  label.textContent = row.label;
+  wrap.appendChild(label);
+  if (row.caption) {
+    const cap = document.createElement("span");
+    cap.className = "set-caption";
+    cap.textContent = row.caption;
+    wrap.appendChild(cap);
+  }
+  const ctl = document.createElement("div");
+  ctl.className = "set-ctl";
+  if (row.control === "switch") {
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.checked = !!row.get();
+    input.addEventListener("change", () => {
+      row.set(input.checked);
+      persistRow(row);
+      if (row.rerender) renderSettings();
+    });
+    ctl.appendChild(input);
+  } else if (row.control === "stepper") {
+    const holder = document.createElement("div");
+    holder.className = "stepper";
+    const dec = document.createElement("button");
+    dec.type = "button";
+    dec.className = "btn small";
+    dec.textContent = "−";
+    const val = document.createElement("span");
+    val.className = "stepper-val";
+    const inc = document.createElement("button");
+    inc.type = "button";
+    inc.className = "btn small";
+    inc.textContent = "+";
+    const paint = () => {
+      val.textContent = row.fmt ? row.fmt(row.get()) : String(row.get());
+    };
+    const step = (dir) => {
+      const next = Math.max(row.min, Math.min(row.max, row.get() + dir * row.step));
+      if (next === row.get()) return;
+      row.set(next);
+      persistRow(row);
+      paint();
+      if (row.rerender) renderSettings();
+    };
+    dec.addEventListener("click", () => step(-1));
+    inc.addEventListener("click", () => step(1));
+    holder.appendChild(dec);
+    holder.appendChild(val);
+    holder.appendChild(inc);
+    paint();
+    ctl.appendChild(holder);
+  } else if (row.control === "seg") {
+    const holder = document.createElement("div");
+    holder.className = "seg-row";
+    for (const [value, text] of row.opts) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "btn small seg-btn";
+      b.textContent = text;
+      const isOn = String(row.get()) === String(value);
+      b.classList.toggle("active", isOn);
+      b.addEventListener("click", () => {
+        row.set(value);
+        persistRow(row);
+        renderSettings();
+      });
+      holder.appendChild(b);
+    }
+    ctl.appendChild(holder);
+  } else if (row.control === "pull") {
+    const sel = document.createElement("select");
+    sel.className = "btn small";
+    for (const [value, text] of row.opts) {
+      const o = document.createElement("option");
+      o.value = String(value);
+      o.textContent = text;
+      sel.appendChild(o);
+    }
+    sel.value = String(row.get());
+    sel.addEventListener("change", () => {
+      row.set(row.parse ? row.parse(sel.value) : sel.value);
+      persistRow(row);
+      if (row.rerender) renderSettings();
+    });
+    ctl.appendChild(sel);
+  } else if (row.control === "button") {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "btn small";
+    b.textContent = row.action;
+    b.addEventListener("click", () => row.run());
+    ctl.appendChild(b);
+  } else if (row.control === "text") {
+    const t = document.createElement("span");
+    t.className = "set-text";
+    t.textContent = row.get();
+    ctl.appendChild(t);
+  } else if (row.control === "custom") {
+    row.build(ctl);
+  }
+  wrap.appendChild(ctl);
+  return wrap;
+}
+
+async function persistRow() {
+  // rows write straight into storage inside their set(); nothing to flush here
+}
+
+const SETTINGS_GROUPS = [
+  {
+    title: "Appearance",
+    rows: () => [
+      { control: "seg", label: "Appearance", opts: [["light", "Light"], ["dark", "Dark"], ["system", "Auto"]],
+        get: () => state.settings.themeMode,
+        set: (v) => { state.settings.themeMode = v; saveSetting("themeMode", v); } },
+      { control: "seg", label: "Corner style", opts: [["capsule", "Capsule"], ["hybrid", "Blended"], ["rounded", "Rectangle"]],
+        get: () => state.settings.uiCornerStyle,
+        set: (v) => { state.settings.uiCornerStyle = v; saveSetting("uiCornerStyle", v); } },
+      { control: "switch", label: "Borders", caption: "Draw a box around the fields and the list",
+        get: () => state.settings.showBorders,
+        set: (v) => { state.settings.showBorders = v; saveSetting("showBorders", v); } },
+      { control: "switch", label: "Mode icons", caption: "Show an icon before each mode name",
+        get: () => state.settings.showModeEmojis,
+        set: (v) => { state.settings.showModeEmojis = v; saveSetting("showModeEmojis", v); } },
+      { control: "switch", label: "Tooltips",
+        get: () => state.settings.showButtonTooltips,
+        set: (v) => { state.settings.showButtonTooltips = v; saveSetting("showButtonTooltips", v); } },
+    ],
+  },
+  {
+    title: "Saving",
+    rows: () => [
+      { control: "stepper", label: "Close delay", caption: "After saving with Return", min: 0, max: 3000, step: 100,
+        fmt: msFmt, get: () => state.settings.saveCloseDelay,
+        set: (v) => { state.settings.saveCloseDelay = v; saveSetting("saveCloseDelay", v); } },
+      { control: "stepper", label: "Quick Save close delay", min: 0, max: 3000, step: 100,
+        fmt: msFmt, get: () => state.settings.qsCloseDelay,
+        set: (v) => { state.settings.qsCloseDelay = v; saveSetting("qsCloseDelay", v); } },
+      { control: "switch", label: "Confirm with a second Return",
+        caption: "The first Return chooses the folder, the second saves",
+        get: () => !state.settings.qsEnterAutoSave,
+        set: (v) => { state.settings.qsEnterAutoSave = !v; saveSetting("qsEnterAutoSave", !v); } },
+    ],
+  },
+  {
+    title: "Home folder",
+    rows: () => [
+      { control: "custom", label: "Home", build: buildHomeControl },
+    ],
+  },
+  {
+    title: "Motion",
+    rows: () => [
+      { control: "switch", label: "Animations",
+        get: () => !state.settings.animationsDisabled,
+        set: (v) => { state.settings.animationsDisabled = !v; saveSetting("animationsDisabled", !v); } },
+      { control: "seg", label: "Speed", opts: [[2, "Slow"], [1, "Normal"], [0.5, "Fast"]],
+        get: () => state.settings.animationSpeed,
+        set: (v) => { state.settings.animationSpeed = v; saveSetting("animationSpeed", v); } },
+    ],
+  },
+  {
+    title: "Snapshots",
+    rows: () => [
+      { control: "pull", label: "Schedule", opts: [["off", "Off"], ["daily", "Daily"], ["weekly", "Weekly"], ["monthly", "Monthly"]],
+        get: () => state.settings.snapshotSchedule,
+        set: (v) => { state.settings.snapshotSchedule = v; saveSetting("snapshotSchedule", v); } },
+      { control: "stepper", label: "Time", min: 0, max: 1425, step: 15,
+        fmt: (n) => minutesToHhmm(n),
+        get: () => hhmmToMinutes(state.settings.snapshotTime),
+        set: (v) => { state.settings.snapshotTime = minutesToHhmm(v); saveSetting("snapshotTime", state.settings.snapshotTime); } },
+      { control: "stepper", label: "Keep", min: 1, max: 30, step: 1,
+        fmt: (n) => n + (n === 1 ? " copy" : " copies"),
+        get: () => state.settings.snapshotRetention,
+        set: (v) => { state.settings.snapshotRetention = v; saveSetting("snapshotRetention", v); } },
+      { control: "switch", label: "Include settings",
+        get: () => state.settings.snapshotBundleSettings,
+        set: (v) => { state.settings.snapshotBundleSettings = v; saveSetting("snapshotBundleSettings", v); } },
+      { control: "switch", label: "Download automatically",
+        get: () => state.settings.snapshotAutoDownload,
+        set: (v) => { state.settings.snapshotAutoDownload = v; saveSetting("snapshotAutoDownload", v); } },
+      { control: "text", label: "Last run",
+        get: () => {
+          const s = state.settings.snapshotLastRun;
+          if (!s) return "Never";
+          const d = new Date(s);
+          return Number.isNaN(d.getTime()) ? "Never" : exportStamp(d);
+        } },
+    ],
+  },
+  {
+    title: "Data",
+    rows: () => [
+      { control: "button", label: "Settings file", action: "Export…", run: exportSettingsFile },
+      { control: "button", label: "Import", caption: "A QBF settings file", action: "Import…", run: importSettingsFile },
+      { control: "button", label: "Reset settings", action: "Reset", run: resetSettingsToDefaults },
+      { control: "text", label: "Stats", get: statsPhrase },
+    ],
+  },
+  {
+    title: "About",
+    rows: () => [
+      { control: "text", label: "QBF Reimplementation", get: () => {
+        let v = "—";
+        try {
+          v = "Version " + browser.runtime.getManifest().version;
+        } catch {
+          // manifest unavailable
+        }
+        return v;
+      } },
+    ],
+  },
+];
+
+function msFmt(n) {
+  return n + " ms";
+}
+
+function statsPhrase() {
+  const bms = state.nodes.filter((n) => n.type === "bookmark").length;
+  return "Bookmarks " + bms.toLocaleString() + " · Folders " + state.folders.length.toLocaleString();
+}
+
+function renderSettings() {
+  el.settingsView.textContent = "";
+  const head = document.createElement("div");
+  head.className = "settings-head";
+  const backBtn = document.createElement("button");
+  backBtn.type = "button";
+  backBtn.className = "btn small";
+  backBtn.textContent = "← Back";
+  backBtn.addEventListener("click", closeSettings);
+  head.appendChild(backBtn);
+  const title = document.createElement("span");
+  title.className = "settings-title";
+  title.textContent = "Settings";
+  head.appendChild(title);
+  el.settingsView.appendChild(head);
+  for (const group of SETTINGS_GROUPS) {
+    const box = document.createElement("div");
+    box.className = "set-group";
+    const h = document.createElement("div");
+    h.className = "set-group-title";
+    h.textContent = group.title;
+    box.appendChild(h);
+    for (const row of group.rows()) {
+      box.appendChild(settingsRow(row));
+    }
+    el.settingsView.appendChild(box);
+  }
+  const status = document.createElement("div");
+  status.className = "set-status";
+  status.id = "settingsStatus";
+  el.settingsView.appendChild(status);
+}
+
+function settingsSay(text, kind = "") {
+  const s = document.getElementById("settingsStatus");
+  if (!s) return;
+  s.textContent = text || "";
+  s.className = "set-status" + (kind ? " " + kind : "");
+  if (text) {
+    setTimeout(() => {
+      if (s.textContent === text) s.textContent = "";
+    }, 3000);
+  }
+}
+
+// --- Home folder control (search a folder, click to set) ---
+
+function buildHomeControl(host) {
+  const cur = effectiveHome(state.home, state.folders);
+  const label = document.createElement("span");
+  label.className = "set-text";
+  label.textContent = cur ? (cur.path || cur.title || "Root") : "Not set";
+  host.appendChild(label);
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "btn small";
+  btn.textContent = "Change…";
+  const picker = document.createElement("div");
+  picker.className = "home-picker";
+  picker.hidden = true;
+  const field = document.createElement("input");
+  field.type = "text";
+  field.className = "field";
+  field.placeholder = "Search folders";
+  field.setAttribute("aria-label", "Home folder search");
+  const results = document.createElement("div");
+  results.className = "home-results";
+  const paint = (q) => {
+    results.textContent = "";
+    const query = String(q || "").trim();
+    let hits;
+    if (query) {
+      hits = rankFolders(query, state.folders, state.usage).slice(0, 8).map((r) => r.folder);
+    } else {
+      hits = state.folders.slice(0, 8);
+    }
+    if (!hits.length) {
+      const d = document.createElement("div");
+      d.className = "empty";
+      d.textContent = "No folders match";
+      results.appendChild(d);
+      return;
+    }
+    for (const f of hits) {
+      const r = document.createElement("button");
+      r.type = "button";
+      r.className = "row";
+      const name = document.createElement("span");
+      name.className = "row-name";
+      name.textContent = f.title || "(untitled folder)";
+      const meta = document.createElement("span");
+      meta.className = "row-meta";
+      meta.textContent = f.path || "";
+      r.appendChild(name);
+      r.appendChild(meta);
+      r.addEventListener("click", async () => {
+        const before = state.home;
+        state.home = { id: f.id, path: f.path || f.title || "" };
+        state.homePinIndex = 0;
+        try {
+          await browser.storage.local.set({ homeFolder: state.home, homePinIndex: 0 });
+        } catch {
+          // ignore
+        }
+        state.undo.push({ kind: "home_change", prevHome: before });
+        picker.hidden = true;
+        label.textContent = state.home.path || "";
+        settingsSay("Home: " + (state.home.path || ""), "ok");
+        render();
+      });
+      results.appendChild(r);
+    }
+  };
+  field.addEventListener("input", () => paint(field.value));
+  btn.addEventListener("click", () => {
+    picker.hidden = !picker.hidden;
+    if (!picker.hidden) {
+      field.value = "";
+      paint("");
+      field.focus();
+    }
+  });
+  host.appendChild(btn);
+  picker.appendChild(field);
+  picker.appendChild(results);
+  host.appendChild(picker);
+}
+
+// --- export / import / reset ---
+
+function downloadJson(obj, filename) {
+  const blob = new Blob([JSON.stringify(obj, null, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  a.style.display = "none";
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => {
+    if (a.parentNode) a.parentNode.removeChild(a);
+    URL.revokeObjectURL(url);
+  }, 3000);
+}
+
+function exportSettingsFile() {
+  const exp = buildSettingsExport(
+    {
+      ...state.settings,
+      homeFolder: state.home,
+      quickLinks: state.quickLinks,
+      homePinIndex: state.homePinIndex,
+    },
+    state.folders,
+  );
+  const filename = exportStamp() + " - QBF Settings.json";
+  downloadJson(exp, filename);
+  settingsSay("Settings exported", "ok");
+}
+
+function importSettingsFile() {
+  const inp = document.createElement("input");
+  inp.type = "file";
+  inp.accept = "application/json,.json";
+  inp.addEventListener("change", () => {
+    const f = inp.files && inp.files[0];
+    if (!f) return;
+    const rd = new FileReader();
+    rd.onload = async () => {
+      let data = null;
+      try {
+        data = JSON.parse(String(rd.result));
+      } catch {
+        data = null;
+      }
+      if (!data || typeof data !== "object" || Array.isArray(data)) {
+        settingsSay("Couldn't read that file. Choose a settings export.", "err");
+        return;
+      }
+      // resolve against the live tree, not the index from page open — the
+      // tree may have changed (or the file may name folders created since)
+      await loadIndex();
+      const imp = importSettings(data, state.folders);
+      const n = Object.keys(imp.values).length;
+      if (n === 0 && !imp.home && !imp.pins) {
+        settingsSay("Nothing to import", "err");
+        return;
+      }
+      const toStore = { ...imp.values };
+      if (imp.home) toStore.homeFolder = imp.home;
+      if (imp.pins && imp.pins.length) {
+        toStore.quickLinks = imp.pins;
+        if (imp.homePinIndex != null) toStore.homePinIndex = imp.homePinIndex;
+      }
+      try {
+        await browser.storage.local.set(toStore);
+      } catch {
+        settingsSay("Couldn't import that file. Try again.", "err");
+        return;
+      }
+      for (const [k, v] of Object.entries(imp.values)) state.settings[k] = v;
+      if (imp.home) state.home = imp.home;
+      if (imp.pins && imp.pins.length) {
+        state.quickLinks = imp.pins;
+        if (imp.homePinIndex != null) state.homePinIndex = imp.homePinIndex;
+      }
+      let said = "Imported " + n + " settings";
+      if (imp.home) said += ", Home";
+      if (imp.pins && imp.pins.length) said += ", " + imp.pins.length + (imp.pins.length === 1 ? " pin" : " pins");
+      if (imp.pinsMissing) said += " · " + imp.pinsMissing + (imp.pinsMissing === 1 ? " pin" : " pins") + " not found";
+      settingsSay(said, "ok");
+      renderSettings();
+      render();
+    };
+    rd.readAsText(f);
+  });
+  inp.click();
+}
+
+async function resetSettingsToDefaults() {
+  const keys = Object.keys(SETTINGS_DEFAULTS);
+  let prev = {};
+  try {
+    prev = await browser.storage.local.get(keys);
+  } catch {
+    prev = {};
+  }
+  try {
+    await browser.storage.local.set({ ...SETTINGS_DEFAULTS });
+  } catch {
+    settingsSay("Couldn't reset the settings. Try again.", "err");
+    return;
+  }
+  state.settings = { ...SETTINGS_DEFAULTS };
+  state.home = SETTINGS_DEFAULTS.homeFolder;
+  state.quickLinks = [];
+  state.homePinIndex = 0;
+  state.undo.push({
+    kind: "settings_reset",
+    prev,
+    prevHome: state.home,
+    prevLinks: state.quickLinks,
+  });
+  settingsSay("Settings reset", "ok");
+  renderSettings();
+  render();
+}
+
+async function undoSettingsReset(action) {
+  try {
+    await browser.storage.local.set(action.prev || {});
+  } catch {
+    setStatus("Couldn't undo the reset. Try again.", "err");
+    return;
+  }
+  state.settings = { ...SETTINGS_DEFAULTS, ...(action.prev || {}) };
+  state.home = action.prevHome != null ? action.prevHome : null;
+  state.quickLinks = (action.prevLinks || []).slice();
+  setStatus("Reset undone", "ok");
   render();
 }
 
@@ -899,20 +1745,45 @@ function bind() {
       moveSel(-1);
     } else if (e.key === "Enter") {
       e.preventDefault();
-      if (state.mode === "save") doSave(e.shiftKey);
-      else if (state.mode === "find") findActivateSelected();
+      if (state.mode === "save") {
+        const f = state.list[state.sel];
+        if (!state.settings.qsEnterAutoSave && f && f.id && f.id !== state.selectedFolderId) {
+          // first Enter of two: choose the folder, don't save yet
+          state.armedFolderId = f.id;
+          state.selectedFolderId = f.id;
+          render();
+          refreshSelectedPath();
+          return;
+        }
+        if (!enterIntentSave()) {
+          // second-Enter mode, folder chosen but not yet armed
+          state.armedFolderId = state.selectedFolderId;
+          render();
+          return;
+        }
+        state.armedFolderId = null;
+        doSave(e.shiftKey);
+      } else if (state.mode === "find") findActivateSelected();
       else if (state.mode === "tabs") activateTabRow(state.tabRows[state.sel]);
       else openHistoryRow(state.histRows[state.sel]);
     }
   });
 
   el.list.addEventListener("click", (e) => {
+    const hdr = e.target.closest(".band-header");
+    if (hdr) {
+      const band = hdr.dataset.band;
+      state.bandsFolded[band] = !state.bandsFolded[band];
+      render();
+      return;
+    }
     const row = e.target.closest(".row");
     if (!row) return;
     state.sel = Number(row.dataset.idx);
-    if (state.mode === "save") {
-      const f = state.list[state.sel];
-      if (f) state.selectedFolderId = f.id;
+    const f = state.list[state.sel];
+    if (state.mode === "save" && f && f.id) {
+      state.selectedFolderId = f.id;
+      state.armedFolderId = null; // a click is an explicit choice
     }
     render();
   });
@@ -926,6 +1797,17 @@ function bind() {
     else openHistoryRow(state.histRows[state.sel]);
   });
 
+  el.list.addEventListener("contextmenu", (e) => {
+    const row = e.target.closest(".row");
+    if (!row || row.classList.contains("band-header")) return;
+    e.preventDefault();
+    const f = state.list[Number(row.dataset.idx)];
+    if (!f || !f.id) return;
+    state.sel = Number(row.dataset.idx);
+    state.selectedFolderId = f.id;
+    openSaveContextMenu(e.clientX, e.clientY, f);
+  });
+
   el.saveBtn.addEventListener("click", (e) => doSave(e.shiftKey));
   el.removeBtn.addEventListener("click", () => {
     if (state.mode === "tabs") closeTabRow(state.tabRows[state.sel]);
@@ -933,6 +1815,7 @@ function bind() {
   });
   el.undoBtn.addEventListener("click", () => doUndo());
   el.backBtn.addEventListener("click", () => globalThis.close());
+  el.settingsBtn.addEventListener("click", () => toggleSettings());
 
   el.scopeSel.addEventListener("change", () => {
     if (state.mode === "history") {
@@ -970,6 +1853,16 @@ function bind() {
       setMode(["save", "find", "tabs", "history"][Number(e.key) - 1]);
       return;
     }
+    if (state.mode === "save" && e.altKey && (e.metaKey || e.ctrlKey) && !e.shiftKey
+      && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+      // move the pin under the selection one place within the band
+      e.preventDefault();
+      const f = state.list[state.sel];
+      if (f && f.id && rowIsPinned(f.id)) {
+        applyPinMove(f.id, e.key === "ArrowUp" ? -1 : 1);
+      }
+      return;
+    }
     if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "z") {
       const t = e.target;
       if (t && t.tagName === "INPUT" && t.value) return;
@@ -992,6 +1885,15 @@ function bind() {
       return;
     }
     if (e.key === "Escape") {
+      if (settingsOpen) {
+        e.preventDefault();
+        closeSettings();
+        return;
+      }
+      if (menuEl) {
+        closeSaveContextMenu();
+        return;
+      }
       if (state.search.value && document.activeElement === el.search) {
         el.search.value = "";
         if (state.mode === "find") runFind("");

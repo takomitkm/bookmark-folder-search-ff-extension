@@ -14,35 +14,39 @@
     <button class="mode-btn" data-mode="tabs" role="tab" aria-selected="false" id="modeTabs">Tabs</button>
     <button class="mode-btn" data-mode="history" role="tab" aria-selected="false" id="modeHistory">History</button>
   </div>
+  <button id="settingsBtn" class="btn small" type="button" title="Settings" aria-label="Settings">⚙</button>
   <span class="grow"></span>
 </header>
 <main class="win-body">
-  <div class="field-row" id="titleRow">
-    <input id="title" class="field" type="text" placeholder="Title" autocomplete="off" spellcheck="false" aria-label="Title">
-    <span id="tagChips" class="chips" aria-label="Tags"></span>
+  <div id="mainView" class="main-view">
+    <div class="field-row" id="titleRow">
+      <input id="title" class="field" type="text" placeholder="Title" autocomplete="off" spellcheck="false" aria-label="Title">
+      <span id="tagChips" class="chips" aria-label="Tags"></span>
+    </div>
+    <div class="field-row">
+      <input id="search" class="field" type="text" placeholder="Search folders" autocomplete="off" spellcheck="false" aria-label="Search">
+      <select id="scopeSel" class="btn small" title="Scope" aria-label="Scope" hidden>
+        <option value="both">All</option>
+        <option value="bookmarks">Bookmarks</option>
+        <option value="folders">Folders</option>
+      </select>
+      <select id="sortSel" class="btn small" title="Sort" aria-label="Sort" hidden>
+        <option value="relevance">Relevance</option>
+        <option value="name">Name</option>
+        <option value="date">Date</option>
+      </select>
+    </div>
+    <div class="row-head" id="selectedPath" hidden></div>
+    <div id="list" class="list" role="listbox" tabindex="-1" aria-label="List"></div>
+    <footer class="status">
+      <span id="status" class="status-text" role="status" aria-live="polite"></span>
+      <span class="grow"></span>
+      <button id="undoBtn" class="btn" type="button" hidden>Undo</button>
+      <button id="removeBtn" class="btn" type="button" hidden>Remove</button>
+      <button id="saveBtn" class="btn primary" type="button">Save</button>
+    </footer>
   </div>
-  <div class="field-row">
-    <input id="search" class="field" type="text" placeholder="Search folders" autocomplete="off" spellcheck="false" aria-label="Search">
-    <select id="scopeSel" class="btn small" title="Scope" aria-label="Scope" hidden>
-      <option value="both">All</option>
-      <option value="bookmarks">Bookmarks</option>
-      <option value="folders">Folders</option>
-    </select>
-    <select id="sortSel" class="btn small" title="Sort" aria-label="Sort" hidden>
-      <option value="relevance">Relevance</option>
-      <option value="name">Name</option>
-      <option value="date">Date</option>
-    </select>
-  </div>
-  <div class="row-head" id="selectedPath" hidden></div>
-  <div id="list" class="list" role="listbox" tabindex="-1" aria-label="List"></div>
-  <footer class="status">
-    <span id="status" class="status-text" role="status" aria-live="polite"></span>
-    <span class="grow"></span>
-    <button id="undoBtn" class="btn" type="button" hidden>Undo</button>
-    <button id="removeBtn" class="btn" type="button" hidden>Remove</button>
-    <button id="saveBtn" class="btn primary" type="button">Save</button>
-  </footer>
+  <div id="settingsView" class="settings-view" hidden></div>
 </main>
 <script type="module" src="src/window.js"></script>
 </body>

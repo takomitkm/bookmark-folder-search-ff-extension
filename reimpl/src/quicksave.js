@@ -12,6 +12,14 @@ import {
   pickGuessFolder,
   saveIsFresh,
 } from "./core/store.js";
+import {
+  SETTINGS_DEFAULTS,
+  validateSettings,
+  pinnedRowIds,
+  recentBandIds,
+  effectiveHome,
+  effectiveQuickSaveCloseDelay,
+} from "./core/settings.js";
 
 const $ = (id) => document.getElementById(id);
 const el = {
@@ -40,6 +48,9 @@ const state = {
   recent: [],
   usage: {},
   home: null,
+  homePinIndex: 0,
+  quickLinks: [],
+  settings: { ...SETTINGS_DEFAULTS },
   list: [],
   sel: 0,
   preferredId: null,
@@ -47,6 +58,7 @@ const state = {
   undo: new UndoStack(20),
   nbmMode: false,
   saving: false,
+  armedId: null, // second-Return confirm state
 };
 
 function setStatus(text, kind = "") {
@@ -63,16 +75,25 @@ function folderForSave() {
 }
 
 function defaultList() {
+  // QBF's Quick Save default list: the pinned band (Home at homePinIndex +
+  // quickLinks, Home and first pins first), then the first 3 recents that are
+  // not pinned, then everything else if there is nothing else at all.
+  const folders = state.folders.length ? state.folders : [];
+  const home = effectiveHome(state.home, folders);
+  const band = pinnedRowIds(state.quickLinks, home, folders, state.homePinIndex);
+  const recents = recentBandIds(state.recent, band, folders);
   const out = [];
   const seen = new Set();
   const add = (id) => {
+    if (seen.has(id)) return;
     const f = state.byId.get(id);
-    if (f && !seen.has(id)) {
+    if (f) {
       seen.add(id);
       out.push(f);
     }
   };
-  for (const r of state.recent) add(r.id);
+  for (const id of band) add(id);
+  for (const id of recents) add(id);
   if (state.preferredId) add(state.preferredId);
   if (!out.length) return state.folders.slice(0, 200);
   return out;
@@ -99,17 +120,25 @@ function render() {
     return;
   }
   const frag = document.createDocumentFragment();
+  const home = effectiveHome(state.home, state.folders);
+  const band = new Set(pinnedRowIds(state.quickLinks, home, state.folders, state.homePinIndex));
+  const recents = new Set(recentBandIds(state.recent, [...band], state.folders));
   list.forEach((f, i) => {
     const row = document.createElement("div");
-    row.className = "row" + (i === state.sel ? " selected" : "");
+    let cls = "row" + (i === state.sel ? " selected" : "");
+    if (band.has(f.id)) cls += " band-row pinned-row";
+    else if (recents.has(f.id)) cls += " band-row recent-row";
+    row.className = cls;
     row.setAttribute("role", "option");
     row.setAttribute("aria-selected", i === state.sel ? "true" : "false");
     row.dataset.id = f.id;
     row.dataset.idx = String(i);
+    if (home && f.id === home.id) row.dataset.home = "1";
     row.title = f.path || f.title || "";
     const name = document.createElement("span");
     name.className = "row-name";
-    name.textContent = f.title || "(untitled folder)";
+    const homeMark = home && f.id === home.id ? "⌂ " : "";
+    name.textContent = homeMark + (f.title || "(untitled folder)");
     const meta = document.createElement("span");
     meta.className = "row-meta";
     meta.textContent = shortPath(f);
@@ -247,7 +276,12 @@ async function doSave(keepOpen) {
     state.saving = false;
   }
   if (saved && !keepOpen) {
-    setTimeout(() => globalThis.close(), 120);
+    const delay = effectiveQuickSaveCloseDelay(state.settings.qsCloseDelay);
+    if (delay === 0) {
+      setTimeout(() => globalThis.close(), 120);
+    } else {
+      setTimeout(() => globalThis.close(), delay);
+    }
   }
 }
 
@@ -296,7 +330,21 @@ function bind() {
       moveSel(-1);
     } else if (e.key === "Enter") {
       e.preventDefault();
-      doSave(e.shiftKey);
+      if (state.settings.qsEnterAutoSave) {
+        doSave(e.shiftKey);
+        return;
+      }
+      // "Confirm with a second Return": first Enter chooses, second saves
+      const f = state.list[state.sel];
+      if (f && state.armedId === f.id) {
+        state.armedId = null;
+        doSave(e.shiftKey);
+      } else if (f) {
+        state.armedId = f.id;
+        state.preferredId = f.id;
+        setStatus("Save in " + shortPath(f) + " — Enter again to save");
+        render();
+      }
     }
   });
   el.list.addEventListener("click", (e) => {
@@ -304,7 +352,10 @@ function bind() {
     if (!row) return;
     state.sel = Number(row.dataset.idx);
     const f = state.list[state.sel];
-    if (f) state.preferredId = f.id;
+    if (f) {
+      state.preferredId = f.id;
+      state.armedId = null; // a click is an explicit choice
+    }
     render();
   });
   el.list.addEventListener("dblclick", (e) => {
@@ -373,10 +424,19 @@ async function init() {
       "recentFolders",
       "folderUsageCounts",
       "homeFolder",
+      "homePinIndex",
+      "quickLinks",
+      ...Object.keys(SETTINGS_DEFAULTS),
     ]);
     state.recent = stored.recentFolders || [];
     state.usage = stored.folderUsageCounts || {};
     state.home = stored.homeFolder || null;
+    state.homePinIndex = typeof stored.homePinIndex === "number" && stored.homePinIndex >= 0
+      ? stored.homePinIndex
+      : 0;
+    state.quickLinks = Array.isArray(stored.quickLinks) ? stored.quickLinks : [];
+    const validated = validateSettings(stored);
+    for (const [k, v] of Object.entries(validated)) state.settings[k] = v;
   } catch {
     // defaults above are fine
   }
