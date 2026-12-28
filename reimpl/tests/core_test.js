@@ -17,7 +17,7 @@ import {
 } from "../src/core/util.js";
 import { flattenTree, ancestorChain, childrenOf } from "../src/core/paths.js";
 import { folderScore, rankFolders, bookmarkScore, searchBookmarks } from "../src/core/search.js";
-import { decideSave, applySave } from "../src/core/save.js";
+import { decideSave, applySave, decideMultiSave, applyMultiSave } from "../src/core/save.js";
 import { UndoStack, reverseAction } from "../src/core/undo.js";
 import {
   MAX_RECENT,
@@ -997,4 +997,103 @@ Deno.test("snapshot: keys + pruning lexicographic with settings cleanup", () => 
 
 Deno.test("snapshot: export file name uses the QBF stamp", () => {
   assert.equal(bookmarksExportName(new Date(2026, 11, 29, 15, 7)), "2026.12.29, 03.07PM - QBF Bookmarks.html");
+});
+
+// ---------------------------------------------------------------- multi save (D6)
+
+Deno.test("save: decideMultiSave skips targets that already hold the URL", () => {
+  const existing = new Map([
+    ["https://a/", [{ parentId: "f1" }]],
+  ]);
+  const plan = decideMultiSave({
+    targets: [{ id: "f1" }, { id: "f2" }, { id: "f3" }],
+    urls: ["https://a/", "https://b/"],
+    existingByUrl: existing,
+    title: "T",
+  });
+  // a: f1 skipped (already there), f2/f3 written; b: all three written
+  assert.equal(plan.writes.length, 5);
+  assert.equal(plan.skipped.length, 1);
+  assert.deepEqual(plan.skipped[0], { url: "https://a/", folderId: "f1" });
+  // no duplicate (url, folder) pairs within the batch itself
+  const seen = new Set();
+  for (const w of plan.writes) {
+    const k = w.url + "|" + w.folderId;
+    assert.ok(!seen.has(k), "duplicate write " + k);
+    seen.add(k);
+  }
+  assert.equal(plan.writes[0].title, "T");
+});
+
+Deno.test("save: decideMultiSave per-URL titles", () => {
+  const plan = decideMultiSave({
+    targets: [{ id: "f1" }, { id: "f2" }],
+    urls: ["https://a/", "https://b/"],
+    titleForUrl: (u) => (u.includes("a") ? "A title" : "B title"),
+  });
+  assert.equal(plan.writes.filter((w) => w.title === "A title").length, 2);
+  assert.equal(plan.writes.filter((w) => w.title === "B title").length, 2);
+});
+
+Deno.test("save: applyMultiSave creates sequentially, one undo removes all", async () => {
+  const api = fakeApi();
+  const plan = { writes: [
+    { folderId: "f1", title: "A", url: "https://a/" },
+    { folderId: "f2", title: "A", url: "https://a/" },
+    { folderId: "f3", title: "B", url: "https://b/" },
+  ] };
+  const res = await applyMultiSave(api, plan);
+  assert.equal(res.created.length, 3);
+  assert.equal(res.failed.length, 0);
+  assert.equal(res.undo.kind, "multi_create");
+  assert.equal(res.undo.shots.length, 3);
+  // writes went out in order
+  assert.deepEqual(api.calls[0], ["create", { parentId: "f1", title: "A", url: "https://a/" }]);
+  assert.deepEqual(api.calls[2], ["create", { parentId: "f3", title: "B", url: "https://b/" }]);
+  // undo removes exactly the created bookmarks
+  const api2 = fakeApi();
+  await reverseAction(api2, res.undo);
+  assert.equal(api2.calls.length, 3);
+  assert.deepEqual(api2.calls.map((c) => c[0]), ["remove", "remove", "remove"]);
+  assert.deepEqual(api2.calls.map((c) => c[1]), res.undo.shots.map((s) => s.bookmarkId));
+});
+
+Deno.test("save: applyMultiSave partial failure keeps undo of the landed writes", async () => {
+  const calls = [];
+  const api = {
+    create: async (d) => {
+      calls.push(d);
+      if (d.parentId === "gone") throw new Error("no such folder");
+      return { id: "bm" + calls.length };
+    },
+    update: async () => {},
+    move: async () => {},
+    remove: async () => {},
+  };
+  const res = await applyMultiSave(api, { writes: [
+    { folderId: "f1", title: "A", url: "https://a/" },
+    { folderId: "gone", title: "A", url: "https://a/" },
+    { folderId: "f2", title: "B", url: "https://b/" },
+  ] });
+  assert.equal(res.created.length, 2);
+  assert.equal(res.failed.length, 1);
+  assert.equal(res.failed[0].folderId, "gone");
+  assert.equal(res.failed[0].url, "https://a/");
+  assert.ok(res.failed[0].error, "failed entry keeps the error message");
+  assert.equal(res.undo.shots.length, 2);
+});
+
+Deno.test("save: applyMultiSave all-failed undo is null", async () => {
+  const api = {
+    create: async () => {
+      throw new Error("refused");
+    },
+    update: async () => {},
+    move: async () => {},
+    remove: async () => {},
+  };
+  const res = await applyMultiSave(api, { writes: [{ folderId: "f1", title: "A", url: "https://a/" }] });
+  assert.equal(res.created.length, 0);
+  assert.equal(res.failed.length, 1);
+  assert.equal(res.undo, null);
 });

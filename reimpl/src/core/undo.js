@@ -54,6 +54,12 @@ export async function reverseAction(api, action) {
         await api.create({ parentId: d.parentId, title: d.title, url: d.url });
       }
       return;
+    case "multi_create":
+      // undo a batch save: remove every bookmark the batch wrote
+      for (const s of action.shots || []) {
+        await api.remove(s.bookmarkId);
+      }
+      return;
     default:
       throw new Error("Unknown undo action: " + action.kind);
   }

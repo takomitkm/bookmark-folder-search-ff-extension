@@ -3,7 +3,7 @@
 import { composeTitle, parseTitleTags, isSaveableUrl } from "./core/util.js";
 import { flattenTree } from "./core/paths.js";
 import { rankFolders, searchBookmarks } from "./core/search.js";
-import { decideSave, applySave } from "./core/save.js";
+import { decideSave, applySave, decideMultiSave, applyMultiSave } from "./core/save.js";
 import { UndoStack, reverseAction } from "./core/undo.js";
 import {
   pushRecentFolder,
@@ -87,6 +87,7 @@ const state = {
   originalTags: "",
   saving: false,
   armedFolderId: null, // "second Return" confirm state (qsEnterAutoSave off)
+  alsoTargets: [], // "Also save to" extra folders [{id, path}]
   closeTimer: null,
   // find
   findQuery: "",
@@ -97,6 +98,7 @@ const state = {
   tabsAll: [],
   tabsGroups: [],
   tabRows: [],
+  tabSelection: new Set(), // multi-select for batch save (Tabs mode)
   bookmarkedUrls: new Set(),
   histAll: [],
   histRows: [],
@@ -237,7 +239,33 @@ function refreshSelectedPath() {
     return;
   }
   el.selectedPath.hidden = false;
-  el.selectedPath.textContent = "Save to: " + (f.path || f.title);
+  // QBF's "Also save to" bar: at the second folder the path bar turns into
+  // one token per folder with a × that removes it.
+  el.selectedPath.textContent = "";
+  const main = document.createElement("span");
+  main.textContent = "Save to: " + (f.path || f.title);
+  el.selectedPath.appendChild(main);
+  for (const t of state.alsoTargets) {
+    const chip = document.createElement("span");
+    chip.className = "chip";
+    const name = (t.path || "").split(" > ").pop() || t.path || t.id;
+    const label = document.createElement("span");
+    label.textContent = "+ " + name;
+    label.title = t.path || name;
+    chip.appendChild(label);
+    const x = document.createElement("button");
+    x.type = "button";
+    x.className = "chip-x";
+    x.textContent = "×";
+    x.setAttribute("aria-label", "Remove " + name);
+    x.addEventListener("click", () => {
+      state.alsoTargets = state.alsoTargets.filter((t2) => t2.id !== t.id);
+      refreshSelectedPath();
+      refreshActionButtons();
+    });
+    chip.appendChild(x);
+    el.selectedPath.appendChild(chip);
+  }
 }
 
 function samePageExisting() {
@@ -250,18 +278,35 @@ function refreshActionButtons() {
   const saveable = !!(state.tab && state.tab.url && isSaveableUrl(state.tab.url));
   const inSave = state.mode === "save";
   const inTabs = state.mode === "tabs";
+  const tabPicks = state.tabSelection.size;
   el.saveBtn.hidden = !inSave;
   el.saveBtn.disabled = !saveable || !selectedFolder();
   if (inTabs) {
     el.removeBtn.textContent = "Close tab";
     el.removeBtn.disabled = state.tabRows.length === 0;
     el.removeBtn.hidden = state.tabRows.length === 0;
+    // Save button doubles as the batch-saver when tabs are selected
+    el.saveBtn.hidden = false;
+    el.saveBtn.textContent = tabPicks >= 1
+      ? "Save " + tabPicks + " tab" + (tabPicks === 1 ? "" : "s")
+      : "Save tabs";
+    el.saveBtn.disabled = tabPicks === 0;
+    el.titleRow.hidden = true;
+    el.search.placeholder = "Filter tabs";
+  } else if (inSave) {
+    el.saveBtn.textContent = state.alsoTargets.length > 0
+      ? "Save to " + (state.alsoTargets.length + 1) + " folders"
+      : "Save";
+    el.titleRow.hidden = false;
   } else {
-    el.removeBtn.textContent = "Remove";
+    el.saveBtn.hidden = true;
+    el.titleRow.hidden = true;
+  }
+  el.removeBtn.textContent = inTabs ? "Close tab" : "Remove";
+  if (!inTabs) {
     el.removeBtn.disabled = false;
     el.removeBtn.hidden = !(inSave && samePageExisting());
   }
-  el.titleRow.hidden = !inSave;
   refreshSelectedPath();
 }
 
@@ -364,12 +409,28 @@ async function doSave(keepOpen) {
   state.saving = true;
   let saved = false;
   try {
-    const plan = decideSave({ existing: state.existing, folderId: folder.id, title });
-    const res = await applySave(api, plan, { folderId: folder.id, title, url });
-    if (res.action === "noop") {
-      setStatus("Already saved in " + (folder.path || folder.title), "ok");
-    } else {
-      state.undo.push(res.undo);
+    // "Also save to" (⌘-clicked folders): one page into several folders.
+    // The primary keeps the duplicate-safe semantics; the extra targets get
+    // copies unless they already hold the URL (never double-saved).
+    const extras = state.alsoTargets.filter((t) => t && t.id && t.id !== folder.id);
+    if (extras.length) {
+      const existingByUrl = new Map([[url, state.existing]]);
+      const plan = decideMultiSave({
+        targets: [folder, ...extras],
+        urls: [url],
+        existingByUrl,
+        title,
+      });
+      const res = await applyMultiSave(api, plan);
+      if (res.undo) state.undo.push(res.undo);
+      const skipped = plan.skipped.length + res.failed.length;
+      if (res.created.length === 0) {
+        setStatus("Already saved in " + (folder.path || folder.title), "ok");
+      } else if (skipped) {
+        setStatus("Saved to " + res.created.length + " of " + (extras.length + 1) + " folders", "ok");
+      } else {
+        setStatus("Saved to " + (extras.length + 1) + " folders", "ok");
+      }
       const recent = pushRecentFolder(state.recent, folder.id, folder.path || "");
       const usage = bumpUsage(state.usage, folder.id);
       state.recent = recent;
@@ -379,18 +440,42 @@ async function doSave(keepOpen) {
       } catch {
         // ignore storage failures
       }
-      try {
-        await browser.storage.session.set({ lastSave: { ...res.undo, url, time: Date.now() } });
-      } catch {
-        // ignore
-      }
       state.selectedFolderId = folder.id;
       state.armedFolderId = null;
-      setStatus("Saved", "ok");
+      state.alsoTargets = [];
       saved = true;
+      await afterMutation();
+      await updateUndoButton();
+    } else {
+      const plan = decideSave({ existing: state.existing, folderId: folder.id, title });
+      const res = await applySave(api, plan, { folderId: folder.id, title, url });
+      if (res.action === "noop") {
+        setStatus("Already saved in " + (folder.path || folder.title), "ok");
+      } else {
+        state.undo.push(res.undo);
+        const recent = pushRecentFolder(state.recent, folder.id, folder.path || "");
+        const usage = bumpUsage(state.usage, folder.id);
+        state.recent = recent;
+        state.usage = usage;
+        try {
+          await browser.storage.local.set({ recentFolders: recent, folderUsageCounts: usage });
+        } catch {
+          // ignore storage failures
+        }
+        try {
+          await browser.storage.session.set({ lastSave: { ...res.undo, url, time: Date.now() } });
+        } catch {
+          // ignore
+        }
+        state.selectedFolderId = folder.id;
+        state.armedFolderId = null;
+        state.alsoTargets = [];
+        setStatus("Saved", "ok");
+        saved = true;
+      }
+      await afterMutation();
+      await updateUndoButton();
     }
-    await afterMutation();
-    await updateUndoButton();
   } catch (e) {
     setStatus("Couldn't save. " + (e && e.message ? e.message : String(e)), "err");
   } finally {
@@ -814,6 +899,13 @@ function renderTabs() {
   }
   let flat = 0;
   const frag = document.createDocumentFragment();
+  const hint = document.createElement("div");
+  hint.className = "row-head";
+  const n = state.tabSelection.size;
+  hint.textContent = n > 0
+    ? n + " tab" + (n === 1 ? "" : "s") + " selected — Enter saves them"
+    : "Space selects; Enter switches";
+  frag.appendChild(hint);
   for (const g of groups) {
     const h = document.createElement("div");
     h.className = "row-head";
@@ -822,7 +914,8 @@ function renderTabs() {
     for (const t of g.tabs) {
       const idx = flat++;
       const row = document.createElement("div");
-      row.className = "row" + (idx === state.sel ? " selected" : "");
+      const picked = state.tabSelection.has(t.id);
+      row.className = "row" + (idx === state.sel ? " selected" : "") + (picked ? " ticked" : "");
       row.setAttribute("role", "option");
       row.setAttribute("aria-selected", idx === state.sel ? "true" : "false");
       row.dataset.idx = String(idx);
@@ -831,7 +924,7 @@ function renderTabs() {
       const name = document.createElement("span");
       name.className = "row-name";
       const mark = state.bookmarkedUrls.has(t.url || "") ? "✓ " : "";
-      name.textContent = mark + (t.title || t.url || "(untitled)");
+      name.textContent = (picked ? "☑ " : "") + mark + (t.title || t.url || "(untitled)");
       const meta = document.createElement("span");
       meta.className = "row-meta";
       meta.textContent = domainOf(t.url);
@@ -842,6 +935,128 @@ function renderTabs() {
   }
   el.list.appendChild(frag);
   scrollSelected();
+}
+
+// ------------------------------------------------------------------ tabs multi-select + batch save
+
+/** Toggle one tab in the batch selection (Space / ⌘-click). */
+function toggleTabSelection(tab) {
+  if (!tab || !state.tabRows.some((t) => t.id === tab.id)) return;
+  if (state.tabSelection.has(tab.id)) state.tabSelection.delete(tab.id);
+  else state.tabSelection.add(tab.id);
+  render();
+}
+
+/** Shift↓ extends the selection from the last selected row to the current one. */
+function extendTabSelection() {
+  const cur = state.tabRows[state.sel];
+  if (!cur) return;
+  const anchors = [...state.tabSelection];
+  if (!anchors.length) {
+    state.tabSelection.add(cur.id);
+    render();
+    return;
+  }
+  // range from the first selected row to the current row (tab list order)
+  const ids = state.tabRows.map((t) => t.id);
+  const curAt = ids.indexOf(cur.id);
+  let from = curAt;
+  for (const id of anchors) {
+    const at = ids.indexOf(id);
+    if (at >= 0 && at < from) from = at;
+  }
+  for (let i = from; i <= curAt; i++) state.tabSelection.add(ids[i]);
+  render();
+}
+
+function selectedTabs() {
+  return state.tabRows.filter((t) => state.tabSelection.has(t.id));
+}
+
+/**
+ * Batch-save the selected tabs into `folderId`: bookmarks.create ×N, one
+ * multi_create undo, partial failures named in the status line.
+ */
+async function saveSelectedTabs(folderId) {
+  const tabs = selectedTabs().filter((t) => t.url && isSaveableUrl(t.url));
+  if (!tabs.length) {
+    setStatus("Select tabs (Space) first", "err");
+    return;
+  }
+  // work off the live tree: the bookmark set may have changed since page open,
+  // and a guess must not name a folder that no longer exists
+  await loadIndex();
+  // no explicit folder in Tabs mode: fall back to the guess (recent/usage → home)
+  let fid = folderId || pickGuessFolder({
+    folders: state.folders,
+    existingBookmark: null,
+    recentFolders: state.recent,
+    usageCounts: state.usage,
+    homeFolder: state.home,
+  });
+  if (!state.byId.get(fid || "")) fid = null; // guess named a dead folder
+  if (!fid) {
+    // the in-memory store may lag too: consult storage once before giving up
+    try {
+      const fresh = await browser.storage.local.get(["homeFolder", "recentFolders", "folderUsageCounts"]);
+      state.home = fresh.homeFolder || state.home;
+      state.recent = fresh.recentFolders || state.recent;
+      state.usage = fresh.folderUsageCounts || state.usage;
+      fid = pickGuessFolder({
+        folders: state.folders,
+        existingBookmark: null,
+        recentFolders: state.recent,
+        usageCounts: state.usage,
+        homeFolder: state.home,
+      });
+    } catch {
+      // fall through with the original answer
+    }
+  }
+  if (!state.byId.get(fid || "")) {
+    setStatus("Choose a folder in Save mode first", "err");
+    return;
+  }
+  const folder = state.byId.get(fid);
+  if (!folder) return;
+  const plan = decideMultiSave({
+    targets: [{ id: fid }],
+    urls: tabs.map((t) => t.url),
+    existingByUrl: new Map(),
+    titleForUrl: (url) => {
+      const t = tabs.find((x) => x.url === url);
+      return (t && t.title) || url;
+    },
+  });
+  const res = await applyMultiSave(api, plan);
+  if (res.created.length) {
+    state.undo.push(res.undo);
+    for (const c of res.created) {
+      state.bookmarkedUrls.add(c.url);
+      // saving into a folder makes it recent+used, as a single save does
+    }
+  }
+  const recent = pushRecentFolder(state.recent, fid, folder.path || "");
+  const usage = bumpUsage(state.usage, fid);
+  state.recent = recent;
+  state.usage = usage;
+  try {
+    await browser.storage.local.set({ recentFolders: recent, folderUsageCounts: usage });
+  } catch {
+    // ignore
+  }
+  const skippedCount = plan.skipped.length + res.failed.length;
+  if (res.created.length === 0) {
+    setStatus("Saved 0 of " + tabs.length + " to " + (folder.title || "folder"), "err");
+  } else if (skippedCount === 0) {
+    setStatus("Saved " + res.created.length + " tab" + (res.created.length === 1 ? "" : "s") + " to " + (folder.title || "folder"), "ok");
+  } else {
+    setStatus("Saved " + res.created.length + " of " + tabs.length + " to " + (folder.title || "folder")
+      + " — " + skippedCount + " not saved", "ok");
+  }
+  state.tabSelection.clear();
+  await afterMutation();
+  await updateUndoButton();
 }
 
 function renderHistory() {
@@ -1727,6 +1942,8 @@ function setMode(mode) {
   if (mode === state.mode) return;
   state.mode = mode;
   state.sel = 0;
+  state.tabSelection = new Set();
+  state.alsoTargets = [];
   for (const b of el.modeBtns) {
     const on = b.dataset.mode === mode;
     b.classList.toggle("active", on);
@@ -1791,10 +2008,16 @@ function bind() {
   el.search.addEventListener("keydown", (e) => {
     if (e.key === "ArrowDown") {
       e.preventDefault();
-      moveSel(1);
+      if (state.mode === "tabs" && e.shiftKey) extendTabSelection();
+      else moveSel(1);
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
       moveSel(-1);
+    } else if (e.key === " ") {
+      if (state.mode === "tabs") {
+        e.preventDefault();
+        toggleTabSelection(state.tabRows[state.sel]);
+      }
     } else if (e.key === "Enter") {
       e.preventDefault();
       if (state.mode === "save") {
@@ -1816,8 +2039,10 @@ function bind() {
         state.armedFolderId = null;
         doSave(e.shiftKey);
       } else if (state.mode === "find") findActivateSelected();
-      else if (state.mode === "tabs") activateTabRow(state.tabRows[state.sel]);
-      else openHistoryRow(state.histRows[state.sel]);
+      else if (state.mode === "tabs") {
+        if (state.tabSelection.size >= 2) saveSelectedTabs(state.selectedFolderId);
+        else activateTabRow(state.tabRows[state.sel]);
+      } else openHistoryRow(state.histRows[state.sel]);
     }
   });
 
@@ -1831,11 +2056,33 @@ function bind() {
     }
     const row = e.target.closest(".row");
     if (!row) return;
-    state.sel = Number(row.dataset.idx);
-    const f = state.list[state.sel];
-    if (state.mode === "save" && f && f.id) {
-      state.selectedFolderId = f.id;
-      state.armedFolderId = null; // a click is an explicit choice
+    const idx = Number(row.dataset.idx);
+    const marking = e.metaKey || e.ctrlKey;
+    if (state.mode === "save") {
+      const f = state.list[idx];
+      if (f && f.id && marking) {
+        // ⌘/Ctrl-click marks an "Also save to" target — it does NOT move the
+        // primary selection (QBF's ctrlSelectedFolders semantics)
+        const at = state.alsoTargets.findIndex((t) => t.id === f.id);
+        if (at >= 0) state.alsoTargets.splice(at, 1);
+        else state.alsoTargets.push({ id: f.id, path: f.path || f.title || "" });
+        render();
+        return;
+      }
+      state.sel = idx;
+      if (f && f.id) {
+        state.selectedFolderId = f.id;
+        state.armedFolderId = null; // a click is an explicit choice
+      }
+    } else if (state.mode === "tabs") {
+      const t = state.tabRows[idx];
+      if (t && marking) {
+        toggleTabSelection(t); // tab tick mark — selection cursor stays put
+        return;
+      }
+      state.sel = idx;
+    } else {
+      state.sel = idx;
     }
     render();
   });
@@ -1860,7 +2107,13 @@ function bind() {
     openSaveContextMenu(e.clientX, e.clientY, f);
   });
 
-  el.saveBtn.addEventListener("click", (e) => doSave(e.shiftKey));
+  el.saveBtn.addEventListener("click", (e) => {
+    if (state.mode === "tabs" && state.tabSelection.size >= 1) {
+      saveSelectedTabs(state.selectedFolderId);
+      return;
+    }
+    doSave(e.shiftKey);
+  });
   el.removeBtn.addEventListener("click", () => {
     if (state.mode === "tabs") closeTabRow(state.tabRows[state.sel]);
     else doRemoveBookmark();
