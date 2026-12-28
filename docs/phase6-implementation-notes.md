@@ -1,7 +1,7 @@
-# Phase 6：分批实现记录（D1–D4）
+# Phase 6：分批实现记录（D1–D5）
 
 > 实现目录：`reimpl/`（见 [reimpl/README.md](../reimpl/README.md)）。
-> 规格依据：`docs/phase5-implementation-spec.md` §8；D4 依据 `docs/HANDOFF.md` §D4。
+> 规格依据：`docs/phase5-implementation-spec.md` §8；D4/D5 依据 `docs/HANDOFF.md` §3。
 
 ## D1 — 骨架 + core + background + Quick Save
 
@@ -36,10 +36,18 @@
 - **验证升级（对 HANDOFF §5.1 假设的修正）**：BiDi **可以**驱动扩展自身页面——先用 `browsingContext.create` 开空标签（URL 给 `moz-extension://` 会落回 about:blank），再 `browsingContext.navigate` 过去即成（`p6_d4_dom*.py` 三支脚本全 PASS：设置组渲染/开关持久化、带序 + Home 位置、导出文件形状、跨 profile 导入按 path 还原、pin 移动 + Ctrl+Z 还原、quicksave 带序 + 两段 Enter 不误写）。DOM 验证还抓出一个真 bug：导入解析原用页面打开时的 `state.folders` 快照，树变更后按 path 解析会解析到旧 id——已改为导入前 `loadIndex()` 现读树。
 - 测试：`deno test reimpl/tests/` → **40 passed / 0 failed**；`deno lint reimpl/src/` 干净；冒烟安装成功。
 
+## D5 — 快照/备份（commit `cef52cb`）
+
+- `src/core/snapshot.js`（纯，+7 测试）：节奏闸（daily <23h / weekly <167h / monthly <671h 跳过，`snapshotLastRun` 坏值视为到期）、`nextAlarmTime`（今天/明天 HH:MM）、`retentionClamp` 1–30、`buildNetscapeHtml`（DOCTYPE/UTF-8 meta/epoch 秒日期/`PERSONAL_TOOLBAR_FOLDER`/`UNFILED_BOOKMARKS_FOLDER`/`<HR>`/HTML 转义）、`appendSettingsBundle`（UTF-8 安全 base64 `QBF-SETTINGS-START/END` 注释）、`snapshotKeys`、`pruneKeys`（字典序，html 连带其 settings json 删）、`bookmarksExportName`。
+- background：`alarms` 权限；`qbf-snapshot` 闹钟在 install/startup 从存储布防 + 页面加载兜底布防；onAlarm 即捕获；启动补跑（5s 后，由节奏闸决定）；`captureSnapshotNow(force)` = 写 `qbfSnapshot_<戳>.html`（可选 settings json）+ `snapshotLastRun` + 可选自动下载（`downloads` 为 optional permission，失败落 anchor 兜底）+ 保留裁剪；`qbf:snapshotNow` / `qbf:rescheduleAlarm` 消息。
+- 窗口 Settings：Snapshots 组加「Snapshot now」；Data 组加「Bookmarks Export…」（anchor 下载）；Schedule/Time 改动即重布闹钟。
+- **BiDi DOM 验证（`p6_d5_dom.py` + 闹钟周期探针）**：捕获形状（doctype/toolbar 属性/bundle 注释/ISO lastRun）、保留裁剪到正好 keep 份、设置按钮可用、Schedule 改动闹钟 period=1440、off 即清除。**又抓出两个真 bug**：(1) 裁剪时把本次新快照排除在候选外，导致总量比 keep 多 1——与 QBF「set 之后 get(null) 全量裁剪」语义不符，已改为不排除；(2) 窗口把 `qbf:snapshotNow` 的响应对象当字符串拼进状态条（"[object Object]"），改为读 `r.stamp`。
+- 测试：`deno test reimpl/tests/` → **47 passed / 0 failed**；lint 干净；冒烟安装成功。
+
 ## 已知限制与延后
 
 - ~~UI 未在真机做点击级自动化验证~~：D4 已用 BiDi 驱动扩展自身页面（`browsingContext.create` 空标签 + `navigate` 到 `moz-extension://`）覆盖设置/带/pin/两段 Enter；QBF **原扩展**的 UI 点击级走查仍缺（其窗口只能由用户手势打开）。
-- 延后项（HANDOFF §3）：D5 快照备份、D6 批量保存、D7 Tabs 打磨、D8 推荐增强、D9 全 UI 点击级自检页。
+- 延后项（HANDOFF §3）：~~D5 快照备份~~（done）、D6 批量保存、D7 Tabs 打磨、D8 推荐增强、D9 全 UI 点击级自检页。
 - `prompt()` 用于 Find 重命名（简单实现，后续可换内联输入）。
 - Enter 打开书签用 `tabs.create`（新标签），未照搬 QBF「当前标签打开并关窗」；文档已在规格再说明。
 - 设置键建模范围 = **活键**（`saveCloseDelay`/`qsCloseDelay`/`qsEnterAutoSave`/外观 5 键/动画 2 键/快照 6 键）+ Home/pin 存储键；QBF 11.8 死键与 45 个 EXPORT_ONLY 色键未实现（导出文件不含它们——跨 QBF↔reimpl 互导时 QBF 会按 defaults 补齐）。
@@ -47,12 +55,13 @@
 ## 复现
 
 ```bash
-deno test reimpl/tests/          # 40 passed
+deno test reimpl/tests/          # 47 passed
 deno lint reimpl/src/            # clean
 # 打包并在 Firefox 162 临时安装（本地脚本，不入库）：
 #   .tmp/scripts/p6_smoke_reimpl.py → webExtension.install OK
-# BiDi DOM 级验证（D4）：
+# BiDi DOM 级验证：
 #   .tmp/scripts/p6_d4_dom.py    设置视图/带/导出 → PASS
 #   .tmp/scripts/p6_d4_dom2.py   导入按 path/pin 移动+Undo → PASS
 #   .tmp/scripts/p6_d4_dom3.py   quicksave 带序/两段 Enter → PASS
+#   .tmp/scripts/p6_d5_dom.py    快照捕获/保留/设置按钮 → PASS
 ```

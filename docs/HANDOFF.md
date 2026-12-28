@@ -6,12 +6,12 @@
 ## 1. 当前状态（接手前已核实）
 
 - 仓库：https://github.com/takomitkm/qbf-reimpl （public，Apache-2.0，`main`）
-- 本地工作树：`S:\apps\llm\agentwork\qbf-reimpl`，**干净**，远端 `main` = **`9538523`**。
+- 本地工作树：`S:\apps\llm\agentwork\qbf-reimpl`，**干净**，远端 `main` = **`cef52cb`**。
 - 已完成并推送：
   - 任务书 `docs/TASK.md`（用户原文）
   - Phase 1–5 报告：`docs/phase1…phase5-*.md`
-  - Phase 6 实现：D1–D3（`04d9366` / `7bd7833` / `9c96268`）、HANDOFF 包（`0d9e86d`）、**D4**（`751fdc2` core + `9538523` UI），实现记录 `docs/phase6-implementation-notes.md`
-- 验证状态：`deno test reimpl/tests/` → **40 passed / 0 failed**；`deno lint reimpl/src/` 干净；Firefox 162 BiDi 冒烟安装 OK。**D4 已做 BiDi DOM 级验证**（见 §5.2 修正：`browsingContext.create` 空标签 + `navigate` 可达 `moz-extension://`，三支脚本 `.tmp/scripts/p6_d4_dom*.py` 全 PASS）。QBF 原扩展 UI 仍未点击级走查（§5.1）。
+  - Phase 6 实现：D1–D3（`04d9366` / `7bd7833` / `9c96268`）、HANDOFF 包（`0d9e86d`）、D4（`751fdc2` + `9538523`）、**D5 快照/备份**（`cef52cb`），实现记录 `docs/phase6-implementation-notes.md`
+- 验证状态：`deno test reimpl/tests/` → **47 passed / 0 failed**；`deno lint reimpl/src/` 干净；Firefox 162 BiDi 冒烟安装 OK。**D4/D5 均已做 BiDi DOM 级验证**（`browsingContext.create` 空标签 + `navigate` 可达 `moz-extension://`；`.tmp/scripts/p6_d4_dom*.py`、`p6_d5_dom.py` 全 PASS）。QBF 原扩展 UI 仍未点击级走查（§5.1）。
 - 样本：QBF **v11.8.1**，SHA-256 `d7aaedfd00324af60b275b6084853be1746b6156f27d8a1242756ffca0cd50ed`（AMO file 5465498）；下载/校验见 `samples/README.md`。原 XPI 与解压树在 `.tmp/dl-qbf-11.8.1/`、`.tmp/x-qbf-11.8.1/`（**不入库**；上游 MIT，只引用不复刻）。
 - 用户口径（本任务线）：「自动继续后续任务，有问题再停下来」+「做一步推一步」（每个定义好的 diff 单独 commit + `env -u GITHUB_TOKEN git push`；GITHUB_TOKEN env 会 403）。
 
@@ -34,6 +34,12 @@
   - **导入解析前必须现读树**（`loadIndex()`），不能用品面打开时的 `state.folders` 快照——DOM 验证抓出的真 bug。
   - Home 失效（文件夹被删）回退 Bookmarks Toolbar（= QBF `liveHome()`+默认根语义）；Home 恒在 pin 带内且不可 Unpin；根不可 pin。
   - `qsCloseDelay` <300ms = 不延时（QBF `closeDelay()` 语义）；主窗口自动关窗任意按键取消（简化版 QBF `makeAutoClose`——只做了 key-cancel，未做指针移动取消）。
+
+### ~~D5 快照/备份~~（✅ 完成，`cef52cb`）
+
+- 交付：`core/snapshot.js`（节奏闸/nextAlarmTime/retentionClamp/Netscape HTML/bundle 注释/pruneKeys）+ background 闹钟（install/startup 布防 + 页面加载兜底 + onAlarm 捕获 + 启动补跑）+ `captureSnapshotNow(force)`（存储 `qbfSnapshot_<戳>.html`（可选 settings json）+ auto-download（optional `downloads` 权限，anchor 兜底）+ 保留裁剪）+ Settings「Snapshot now」「Bookmarks Export…」+ Schedule/Time 改动即重布闹钟。**无恢复导入代码**（与 QBF 一致，HTML 交给 Firefox 原生导入）。
+- 验证：Deno 单测 47 项全绿；BiDi DOM 验证捕获形状/保留裁剪/设置按钮/闹钟周期（daily→1440、off→清除）全 PASS；抓出并修复两个真 bug（裁剪漏算本次快照、`qbf:snapshotNow` 响应对象误当字符串）。
+- 实现决策：裁剪按 QBF 语义在 set 后全量 `get(null)` 计数（本次快照参与候选）；`downloads` 权限走 `optional_permissions`，background 无法 anchor 兜底（无 DOM），失败静默留存储副本（用户可从 Settings 再导出）。
 
 ### D5 快照/备份（bookmarks → Netscape HTML）
 - 做什么：`alarms` 每日 `qbf-snapshot`（可选 schedule off/daily/weekly/monthly + 时间），错过启动补跑；生成**Netscape Bookmark HTML**；存储或（可选 `downloads` 权限）下载；保留 N 份（默认 3，clamp 1–30）。Settings 里加「Snapshot now / Export bookmarks / Export settings」按钮。
@@ -80,7 +86,7 @@
 
 1. **QBF 原扩展 UI 未点击级验证**（Phase 3 结论是静态+局部实测）：QBF 的窗口只能由它自己的 command/menu（需真实用户手势）打开，`browsingContext.create` 直导航到其 `moz-extension://` 页会落回 about:blank。出路：(a) 用户手动装 QBF 走查，agent 记录；(b) OS 级输入自动化（重，暂不做）。
 2. **reimpl 自身可做点击级验证（已在 D4 落地并修正认知）**：BiDi **可以**驱动扩展自己的页面——`browsingContext.create` 先开空标签，再 `browsingContext.navigate` 到 `moz-extension://<uuid>/<page>`（create 时直接给扩展 URL 无效）；uuid 从 profile `prefs.js` 的 `extensions.webextensions.uuids` 读（注意值是转义 JSON，按 `user_pref("...uuids", "...")` 整段取出再反转义）。evaluate 的返回若不是页面侧 `JSON.stringify` 过的字符串，BiDi 会把它序列化成 pair-list——统一走 p4lib.evjson 的包裹姿势。配方见 `.tmp/scripts/p6_d4_dom*.py`。
-3. 未实测项（phase4 §5）：E4 `action.openPopup` 手势约束（FF<149）、E9 快照/可选权限流程（D5 要用到）、E10 history/sessions 字段逐项、`storage.session` 跨 background 重载生命周期、多窗口 undo 不共享（静态结论）。
+3. 未实测项（phase4 §5）：E4 `action.openPopup` 手势约束（FF<149）、E10 history/sessions 字段逐项、`storage.session` 跨 background 重载生命周期、多窗口 undo 不共享（静态结论）。~~E9 快照/可选权限流程~~：D5 已实测 `optional_permissions:["downloads"]` 装载 + `permissions.contains` 路径（BiDi DOM 验证里 autoDownload=false 分支）；`permissions.request` 弹窗分支仍需真人点一次（自动化无法批准浏览器级权限弹窗）。
 4. Phase 3 §12 开放问题：拖拽排序（D4 只做了键盘 ⌃⌘Alt+↑↓ 与右键菜单；拖拽路径未做，QBF 有 6px 阈值 ghost 拖拽）。
 
 ## 6. 硬约束（每个 diff 都适用）
@@ -94,8 +100,8 @@
 
 ```bash
 cd S:\apps\llm\agentwork\qbf-reimpl
-git log --oneline -3        # 应为 9538523 开头；若 GitHub 更新过先 git pull
+git log --oneline -3        # 应为 cef52cb 开头；若 GitHub 更新过先 git pull
 git status --porcelain      # 应为空
-deno test reimpl/tests/     # 40 passed
+deno test reimpl/tests/     # 47 passed
 deno lint reimpl/src/       # clean
 ```

@@ -18,6 +18,7 @@ or shadowed.
 | D2 | Main window: **Save** + **Find** modes, shared undo, `#tag` chips, toggle-qbf + context menu | done |
 | D3 | Main window: **Tabs** + **History** modes (window grouping, filters, day groups, close/undo) | done |
 | D4 | **Settings view** (live keys; JSON export/import with cross-profile path resolution), Home folder + **Pinned/Recent bands** with pin reorder + undo, "Confirm with a second Return", save auto-close | done |
+| D5 | **Snapshots/backup**: daily/weekly/monthly alarm + catch-up, Netscape HTML, retention pruning, optional auto-download, Snapshot now / Bookmarks Export | done |
 
 ## Loading (Firefox 142+)
 
@@ -44,6 +45,7 @@ src/core/undo.js                    undo stack + reversal (pure)
 src/core/store.js                   recent folders, usage counts, guess rule (pure)
 src/core/history.js                 tabs/history helpers: filters, day groups (pure)
 src/core/settings.js                settings validation/import-export, pin bands, Home (pure)
+src/core/snapshot.js                snapshot cadence/retention/Netscape HTML (pure)
 tests/core_test.js                  Deno unit tests for src/core/*
 qbf.css                             shared styles (light/dark)
 ```
@@ -83,6 +85,13 @@ deno test reimpl/tests/
 - **Enter family** (Save): Enter saves; with "Confirm with a second Return"
   the first Enter only chooses the folder and the second saves. After a save
   the main window auto-closes after `saveCloseDelay` (any key cancels).
+- **Snapshots**: a daily/weekly/monthly alarm (armed from storage on install
+  and startup, plus a page-load safety net) captures Netscape Bookmark HTML
+  into `storage.local` (`qbfSnapshot_<stamp>.html`), pruned to the retention
+  count; a startup catch-up relies on the cadence guard (daily 23h floor).
+  Settings can snapshot now, export the bookmark HTML, and bundle the
+  settings JSON (base64 comment, write-only). No restore code — Firefox's
+  own import consumes the file.
 
 ## License
 
