@@ -28,6 +28,16 @@ import {
   saveIsFresh,
   makeLastSave,
 } from "../src/core/store.js";
+import { tokensMatch } from "../src/core/search.js";
+import {
+  rangeStart,
+  flattenClosedSessions,
+  buildHistoryRows,
+  historyGroups,
+  filterHistory,
+  filterTabs,
+  groupTabsByWindow,
+} from "../src/core/history.js";
 
 const TREE = [
   {
@@ -485,4 +495,104 @@ Deno.test("store: lastSave freshness TTL boundary", () => {
   assert.equal(saveIsFresh(rec, now + LAST_SAVE_TTL + 1), false);
   assert.equal(saveIsFresh(null, now), false);
   assert.equal(saveIsFresh({ kind: "create" }, now), false);
+});
+
+// ---------------------------------------------------------------- history / tabs
+
+Deno.test("search: tokensMatch", () => {
+  assert.equal(tokensMatch("", "a"), true);
+  assert.equal(tokensMatch("curl", "Curl tutorial"), true);
+  assert.equal(tokensMatch("curl manual", "Curl tutorial", "curl.se/docs/manual"), true);
+  assert.equal(tokensMatch("curl zzz", "Curl tutorial"), false);
+  assert.equal(tokensMatch("cafe", "Café Möller"), true);
+});
+
+Deno.test("history: flattenClosedSessions", () => {
+  const sessions = [
+    { tab: { url: "https://a/", title: "A", lastAccessed: 100 } },
+    {
+      window: {
+        lastModified: 200,
+        tabs: [
+          { url: "https://b/", title: "B", lastAccessed: 150 },
+          { url: "https://c/", title: "", lastAccessed: 160 },
+        ],
+      },
+    },
+    { tab: { url: "", title: "no url" } },
+  ];
+  const rows = flattenClosedSessions(sessions);
+  assert.deepEqual(rows.map((r) => r.url), ["https://a/", "https://b/", "https://c/"]);
+  assert.equal(rows[2].title, "https://c/"); // falls back to URL
+  assert.equal(rows[0].time, 100);
+  assert.equal(rows[1].time, 200); // window.lastModified used for its tabs
+});
+
+Deno.test("history: buildHistoryRows filter and order", () => {
+  const visited = [
+    { url: "https://v1/", title: "V1", lastVisitTime: 300 },
+    { url: "https://v2/", title: "V2", lastVisitTime: 100 },
+  ];
+  const closed = [{ url: "https://c1/", title: "C1", time: 200 }];
+  const both = buildHistoryRows({ visited, closed, filter: "both" });
+  assert.deepEqual(both.map((r) => r.url), ["https://v1/", "https://c1/", "https://v2/"]);
+  assert.deepEqual(both.map((r) => r.kind), ["visited", "closed", "visited"]);
+  const v = buildHistoryRows({ visited, closed, filter: "visited" });
+  assert.deepEqual(v.map((r) => r.url), ["https://v1/", "https://v2/"]);
+  const c = buildHistoryRows({ visited, closed, filter: "closed" });
+  assert.deepEqual(c.map((r) => r.url), ["https://c1/"]);
+});
+
+Deno.test("history: historyGroups by local day", () => {
+  const now = new Date(2026, 11, 29, 12, 0, 0).getTime();
+  const rows = [
+    { url: "a", time: new Date(2026, 11, 29, 9).getTime() },
+    { url: "b", time: new Date(2026, 11, 28, 9).getTime() },
+    { url: "c", time: new Date(2026, 11, 29, 8).getTime() },
+  ];
+  const groups = historyGroups(rows, now);
+  assert.equal(groups.length, 2);
+  assert.equal(groups[0].label, "Today");
+  assert.equal(groups[0].items.length, 2);
+  assert.equal(groups[1].label, "Yesterday");
+});
+
+Deno.test("history: filterHistory / filterTabs", () => {
+  const rows = [
+    { title: "Curl tutorial", url: "https://curl.se/" },
+    { title: "Café Möller", url: "https://moeller.example/" },
+  ];
+  assert.equal(filterHistory(rows, "").length, 2);
+  assert.equal(filterHistory(rows, "curl").length, 1);
+  assert.equal(filterHistory(rows, "cafe").length, 1);
+  assert.equal(filterHistory(rows, "zzz").length, 0);
+  const tabs = [
+    { title: "News", url: "https://news.example/1" },
+    { title: "Docs", url: "https://docs.example/2" },
+  ];
+  assert.equal(filterTabs(tabs, "news").length, 1);
+  assert.equal(filterTabs(tabs, "docs example").length, 1);
+  assert.equal(filterTabs(tabs, "").length, 2);
+});
+
+Deno.test("history: groupTabsByWindow", () => {
+  const tabs = [
+    { id: 1, windowId: 10, index: 1, title: "A" },
+    { id: 2, windowId: 10, index: 0, title: "B" },
+    { id: 3, windowId: 20, index: 0, title: "C" },
+    { id: 4, windowId: 10, index: 2, title: "D" },
+  ];
+  const groups = groupTabsByWindow(tabs);
+  assert.equal(groups.length, 2);
+  assert.equal(groups[0].windowId, 10);
+  assert.equal(groups[0].label, "Window 1");
+  assert.deepEqual(groups[0].tabs.map((t) => t.id), [2, 1, 4]);
+  assert.equal(groups[1].windowId, 20);
+  assert.equal(groups[1].label, "Window 2");
+});
+
+Deno.test("history: rangeStart", () => {
+  const now = 1_000_000_000_000;
+  assert.equal(rangeStart(7, now), now - 7 * 24 * 60 * 60 * 1000);
+  assert.equal(rangeStart(1, now), now - 24 * 60 * 60 * 1000);
 });

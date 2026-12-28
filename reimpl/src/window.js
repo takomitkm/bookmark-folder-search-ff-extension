@@ -11,6 +11,15 @@ import {
   pickGuessFolder,
   saveIsFresh,
 } from "./core/store.js";
+import {
+  rangeStart,
+  flattenClosedSessions,
+  buildHistoryRows,
+  historyGroups,
+  filterHistory,
+  filterTabs,
+  groupTabsByWindow,
+} from "./core/history.js";
 
 const $ = (id) => document.getElementById(id);
 const el = {
@@ -59,6 +68,15 @@ const state = {
   scope: "both",
   sort: "relevance",
   findResults: [],
+  // tabs / history
+  tabsAll: [],
+  tabsGroups: [],
+  tabRows: [],
+  bookmarkedUrls: new Set(),
+  histAll: [],
+  histRows: [],
+  histFilter: "both",
+  histRange: 7,
   // misc
   findTimer: null,
   boundsTimer: null,
@@ -198,9 +216,18 @@ function samePageExisting() {
 function refreshActionButtons() {
   const saveable = !!(state.tab && state.tab.url && isSaveableUrl(state.tab.url));
   const inSave = state.mode === "save";
+  const inTabs = state.mode === "tabs";
   el.saveBtn.hidden = !inSave;
   el.saveBtn.disabled = !saveable || !selectedFolder();
-  el.removeBtn.hidden = !(inSave && samePageExisting());
+  if (inTabs) {
+    el.removeBtn.textContent = "Close tab";
+    el.removeBtn.disabled = state.tabRows.length === 0;
+    el.removeBtn.hidden = state.tabRows.length === 0;
+  } else {
+    el.removeBtn.textContent = "Remove";
+    el.removeBtn.disabled = false;
+    el.removeBtn.hidden = !(inSave && samePageExisting());
+  }
   el.titleRow.hidden = !inSave;
   refreshSelectedPath();
 }
@@ -243,7 +270,11 @@ async function doUndo() {
     fromSession = true;
   }
   try {
-    await reverseAction(api, action);
+    if (action.kind === "close_tab") {
+      await browser.tabs.create({ url: action.tab.url, active: false });
+    } else {
+      await reverseAction(api, action);
+    }
     if (fromSession) {
       try {
         await browser.storage.session.remove("lastSave");
@@ -270,6 +301,9 @@ async function afterMutation() {
       state.existing = [];
     }
   }
+  state.bookmarkedUrls = new Set(
+    state.nodes.filter((n) => n.type === "bookmark" && n.url).map((n) => n.url),
+  );
   render();
   if (state.mode === "find" && state.findQuery.trim()) await runFind(state.findQuery);
 }
@@ -452,6 +486,107 @@ async function findActivateSelected() {
   }
 }
 
+// ------------------------------------------------------------------ tabs / history
+
+function domainOf(url) {
+  try {
+    return new URL(url).hostname;
+  } catch {
+    return "";
+  }
+}
+
+function applyTabsFilter() {
+  const q = el.search.value.trim();
+  const filtered = filterTabs(state.tabsAll, q);
+  state.tabsGroups = groupTabsByWindow(filtered);
+  state.tabRows = state.tabsGroups.flatMap((g) => g.tabs);
+  if (state.sel >= state.tabRows.length) state.sel = 0;
+  render();
+}
+
+async function loadTabs() {
+  let tabs = [];
+  try {
+    tabs = await browser.tabs.query({});
+  } catch {
+    tabs = [];
+  }
+  const selfHref = browser.runtime.getURL("window.html");
+  state.tabsAll = tabs.filter((t) => !(t.url || "").startsWith(selfHref));
+  state.bookmarkedUrls = new Set(
+    state.nodes.filter((n) => n.type === "bookmark" && n.url).map((n) => n.url),
+  );
+  applyTabsFilter();
+}
+
+async function loadHistory() {
+  let visited = [];
+  let closed = [];
+  if (state.histFilter !== "closed") {
+    try {
+      visited = await browser.history.search({
+        text: "",
+        startTime: rangeStart(state.histRange),
+        maxResults: 2000,
+      });
+    } catch {
+      visited = [];
+    }
+  }
+  if (state.histFilter !== "visited") {
+    try {
+      const s = await browser.sessions.getRecentlyClosed({ maxResults: 25 });
+      closed = flattenClosedSessions(s);
+    } catch {
+      closed = [];
+    }
+  }
+  state.histAll = buildHistoryRows({ visited, closed, filter: state.histFilter });
+  applyHistoryFilter();
+}
+
+function applyHistoryFilter() {
+  state.histRows = filterHistory(state.histAll, el.search.value.trim());
+  if (state.sel >= state.histRows.length) state.sel = 0;
+  render();
+}
+
+async function activateTabRow(t) {
+  if (!t) return;
+  try {
+    await browser.windows.update(t.windowId, { focused: true });
+    await browser.tabs.update(t.id, { active: true });
+  } catch (e) {
+    setStatus("Couldn't switch tab. " + (e && e.message ? e.message : String(e)), "err");
+  }
+}
+
+async function closeTabRow(t) {
+  if (!t) return;
+  try {
+    await browser.tabs.remove(t.id);
+    state.undo.push({
+      kind: "close_tab",
+      tab: { id: t.id, url: t.url, title: t.title, windowId: t.windowId },
+    });
+    setStatus("Closed tab", "ok");
+    await updateUndoButton();
+    await loadTabs();
+  } catch (e) {
+    setStatus("Couldn't close tab. " + (e && e.message ? e.message : String(e)), "err");
+  }
+}
+
+async function openHistoryRow(r) {
+  if (!r || !r.url) return;
+  try {
+    await browser.tabs.create({ url: r.url, active: true });
+  } catch (e) {
+    setStatus("Couldn't open. " + (e && e.message ? e.message : String(e)), "err");
+  }
+}
+
 // ------------------------------------------------------------------ render
 
 function indentRow(row, depth) {
@@ -464,13 +599,102 @@ function render() {
     renderSave();
   } else if (state.mode === "find") {
     renderFind();
+  } else if (state.mode === "tabs") {
+    renderTabs();
   } else {
-    const d = document.createElement("div");
-    d.className = "empty";
-    d.textContent = state.mode === "tabs" ? "Tabs mode arrives in D3." : "History mode arrives in D3.";
-    el.list.appendChild(d);
+    renderHistory();
   }
   refreshActionButtons();
+}
+
+function scrollSelected() {
+  const cur = el.list.querySelector(".row.selected");
+  if (cur) cur.scrollIntoView({ block: "nearest" });
+}
+
+function renderTabs() {
+  const groups = state.tabsGroups || [];
+  if (!groups.length) {
+    const d = document.createElement("div");
+    d.className = "empty";
+    d.textContent = state.tabsAll.length ? "No tabs match" : "No open tabs";
+    el.list.appendChild(d);
+    return;
+  }
+  let flat = 0;
+  const frag = document.createDocumentFragment();
+  for (const g of groups) {
+    const h = document.createElement("div");
+    h.className = "row-head";
+    h.textContent = g.label + " — " + g.tabs.length + " tab" + (g.tabs.length === 1 ? "" : "s");
+    frag.appendChild(h);
+    for (const t of g.tabs) {
+      const idx = flat++;
+      const row = document.createElement("div");
+      row.className = "row" + (idx === state.sel ? " selected" : "");
+      row.setAttribute("role", "option");
+      row.setAttribute("aria-selected", idx === state.sel ? "true" : "false");
+      row.dataset.idx = String(idx);
+      row.dataset.id = String(t.id);
+      row.title = t.url || "";
+      const name = document.createElement("span");
+      name.className = "row-name";
+      const mark = state.bookmarkedUrls.has(t.url || "") ? "✓ " : "";
+      name.textContent = mark + (t.title || t.url || "(untitled)");
+      const meta = document.createElement("span");
+      meta.className = "row-meta";
+      meta.textContent = domainOf(t.url);
+      row.appendChild(name);
+      row.appendChild(meta);
+      frag.appendChild(row);
+    }
+  }
+  el.list.appendChild(frag);
+  scrollSelected();
+}
+
+function renderHistory() {
+  if (!state.histRows.length) {
+    const d = document.createElement("div");
+    d.className = "empty";
+    d.textContent = state.histAll.length
+      ? "No history matches"
+      : state.histFilter === "closed"
+      ? "No recently closed tabs"
+      : "No history in this range";
+    el.list.appendChild(d);
+    return;
+  }
+  const groups = historyGroups(state.histRows);
+  let flat = 0;
+  const frag = document.createDocumentFragment();
+  for (const g of groups) {
+    const h = document.createElement("div");
+    h.className = "row-head";
+    h.textContent = g.label;
+    frag.appendChild(h);
+    for (const r of g.items) {
+      const idx = flat++;
+      const row = document.createElement("div");
+      row.className = "row" + (idx === state.sel ? " selected" : "");
+      row.setAttribute("role", "option");
+      row.setAttribute("aria-selected", idx === state.sel ? "true" : "false");
+      row.dataset.idx = String(idx);
+      row.dataset.id = r.url;
+      row.title = r.url;
+      const name = document.createElement("span");
+      name.className = "row-name";
+      name.textContent = (r.kind === "closed" ? "↩ " : "") + (r.title || r.url);
+      const meta = document.createElement("span");
+      meta.className = "row-meta";
+      meta.textContent = domainOf(r.url);
+      row.appendChild(name);
+      row.appendChild(meta);
+      frag.appendChild(row);
+    }
+  }
+  el.list.appendChild(frag);
+  scrollSelected();
 }
 
 function renderSave() {
@@ -574,6 +798,33 @@ function moveSel(delta) {
 
 // ------------------------------------------------------------------ modes
 
+function configureSelects(mode) {
+  const show = mode === "find" || mode === "history";
+  el.scopeSel.hidden = !show;
+  el.sortSel.hidden = !show;
+  el.scopeSel.textContent = "";
+  el.sortSel.textContent = "";
+  const addOptions = (sel, pairs) => {
+    for (const [value, label] of pairs) {
+      const o = document.createElement("option");
+      o.value = String(value);
+      o.textContent = label;
+      sel.appendChild(o);
+    }
+  };
+  if (mode === "find") {
+    addOptions(el.scopeSel, [["both", "All"], ["bookmarks", "Bookmarks"], ["folders", "Folders"]]);
+    addOptions(el.sortSel, [["relevance", "Relevance"], ["name", "Name"], ["date", "Date"]]);
+    el.scopeSel.value = state.scope;
+    el.sortSel.value = state.sort;
+  } else if (mode === "history") {
+    addOptions(el.scopeSel, [["visited", "Visited"], ["closed", "Closed tabs"], ["both", "Both"]]);
+    addOptions(el.sortSel, [["1", "Today"], ["7", "7 days"], ["30", "30 days"]]);
+    el.scopeSel.value = state.histFilter;
+    el.sortSel.value = String(state.histRange);
+  }
+}
+
 function setMode(mode) {
   if (mode === state.mode) return;
   state.mode = mode;
@@ -583,11 +834,9 @@ function setMode(mode) {
     b.classList.toggle("active", on);
     b.setAttribute("aria-selected", on ? "true" : "false");
   }
-  const find = mode === "find";
-  el.scopeSel.hidden = !find;
-  el.sortSel.hidden = !find;
+  configureSelects(mode);
   el.titleRow.hidden = mode !== "save";
-  el.search.placeholder = find
+  el.search.placeholder = mode === "find"
     ? "Search bookmarks"
     : mode === "save"
     ? "Search folders"
@@ -607,11 +856,16 @@ function setMode(mode) {
     state.selectedFolderId = pref;
     const i = state.list.findIndex((f) => f.id === pref);
     if (i >= 0) state.sel = i;
+    render();
   } else if (mode === "find") {
     state.findResults = [];
     state.findQuery = "";
+    render();
+  } else if (mode === "tabs") {
+    loadTabs();
+  } else {
+    loadHistory();
   }
-  render();
   el.search.focus();
 }
 
@@ -629,6 +883,10 @@ function bind() {
       const f = selectedFolder();
       if (f) state.selectedFolderId = f.id;
       refreshSelectedPath();
+    } else if (state.mode === "tabs") {
+      applyTabsFilter();
+    } else {
+      applyHistoryFilter();
     }
   });
 
@@ -643,6 +901,8 @@ function bind() {
       e.preventDefault();
       if (state.mode === "save") doSave(e.shiftKey);
       else if (state.mode === "find") findActivateSelected();
+      else if (state.mode === "tabs") activateTabRow(state.tabRows[state.sel]);
+      else openHistoryRow(state.histRows[state.sel]);
     }
   });
 
@@ -662,18 +922,33 @@ function bind() {
     state.sel = Number(row.dataset.idx);
     if (state.mode === "save") doSave(false);
     else if (state.mode === "find") findActivateSelected();
+    else if (state.mode === "tabs") activateTabRow(state.tabRows[state.sel]);
+    else openHistoryRow(state.histRows[state.sel]);
   });
 
   el.saveBtn.addEventListener("click", (e) => doSave(e.shiftKey));
-  el.removeBtn.addEventListener("click", () => doRemoveBookmark());
+  el.removeBtn.addEventListener("click", () => {
+    if (state.mode === "tabs") closeTabRow(state.tabRows[state.sel]);
+    else doRemoveBookmark();
+  });
   el.undoBtn.addEventListener("click", () => doUndo());
   el.backBtn.addEventListener("click", () => globalThis.close());
 
   el.scopeSel.addEventListener("change", () => {
+    if (state.mode === "history") {
+      state.histFilter = el.scopeSel.value;
+      loadHistory();
+      return;
+    }
     state.scope = el.scopeSel.value;
     if (state.findQuery.trim()) runFind(state.findQuery);
   });
   el.sortSel.addEventListener("change", () => {
+    if (state.mode === "history") {
+      state.histRange = Number(el.sortSel.value) || 7;
+      loadHistory();
+      return;
+    }
     state.sort = el.sortSel.value;
     if (state.findQuery.trim()) runFind(state.findQuery);
   });
@@ -706,6 +981,7 @@ function bind() {
       e.preventDefault();
       if (state.mode === "find") findDeleteSelected();
       else if (state.mode === "save") doRemoveBookmark();
+      else if (state.mode === "tabs") closeTabRow(state.tabRows[state.sel]);
       return;
     }
     if (e.key === "F2") {
@@ -748,8 +1024,7 @@ function bind() {
 }
 
 async function init() {
-  el.scopeSel.value = state.scope;
-  el.sortSel.value = state.sort;
+  configureSelects(state.mode);
   await loadIndex();
   await loadStorage();
   await loadContext();

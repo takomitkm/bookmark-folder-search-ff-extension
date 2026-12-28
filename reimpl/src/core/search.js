@@ -6,6 +6,14 @@ function tokensOf(query) {
   return norm(query).split(/\s+/).filter(Boolean);
 }
 
+/** True when every whitespace token matches at least one of the given texts. */
+export function tokensMatch(query, ...texts) {
+  const tokens = tokensOf(query);
+  if (!tokens.length) return true;
+  const hay = texts.map((t) => norm(t || ""));
+  return tokens.every((tok) => hay.some((h) => h.includes(tok)));
+}
+
 function atWordStart(text, token) {
   let idx = text.indexOf(token);
   while (idx !== -1) {

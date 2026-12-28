@@ -16,7 +16,7 @@ or shadowed.
 |---|---|---|
 | D1 | Skeleton + core modules + background + **Quick Save** popup + unit tests | done |
 | D2 | Main window: **Save** + **Find** modes, shared undo, `#tag` chips, toggle-qbf + context menu | done |
-| D3 | Main window: **Tabs** + **History** modes | planned |
+| D3 | Main window: **Tabs** + **History** modes (window grouping, filters, day groups, close/undo) | done |
 
 ## Loading (Firefox 142+)
 
@@ -40,6 +40,7 @@ src/core/search.js                  folder + bookmark matching and ranking (pure
 src/core/save.js                    duplicate-safe save planning (pure)
 src/core/undo.js                    undo stack + reversal (pure)
 src/core/store.js                   recent folders, usage counts, guess rule (pure)
+src/core/history.js                 tabs/history helpers: filters, day groups (pure)
 tests/core_test.js                  Deno unit tests for src/core/*
 qbf.css                             shared styles (light/dark)
 ```
