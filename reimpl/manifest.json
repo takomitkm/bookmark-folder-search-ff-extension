@@ -1,0 +1,46 @@
+{
+  "manifest_version": 3,
+  "name": "QBF Reimplementation (Quick Bookmark Filer)",
+  "version": "0.1.0",
+  "description": "Firefox-native-first reimplementation of QBF: Quick Bookmark Filer — quick folder picker and bookmark tools.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "qbf-reimpl@local.invalid",
+      "strict_min_version": "142.0",
+      "data_collection_permissions": {
+        "required": ["none"]
+      }
+    }
+  },
+  "icons": {
+    "48": "icon.svg",
+    "96": "icon.svg"
+  },
+  "permissions": [
+    "bookmarks",
+    "tabs",
+    "storage",
+    "history",
+    "sessions",
+    "menus",
+    "activeTab"
+  ],
+  "host_permissions": ["*://*/*"],
+  "background": {
+    "scripts": ["src/background.js"],
+    "type": "module"
+  },
+  "action": {
+    "default_title": "QBF Quick Save",
+    "default_popup": "quicksave.html",
+    "default_icon": {
+      "48": "icon.svg"
+    }
+  },
+  "commands": {
+    "_execute_action": {
+      "suggested_key": { "default": "Alt+Shift+D" },
+      "description": "Open Quick Save"
+    }
+  }
+}

@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>QBF Quick Save</title>
+<link rel="stylesheet" href="qbf.css">
+</head>
+<body class="qs">
+<main class="qs-body">
+  <div class="field-row">
+    <input id="title" class="field" type="text" placeholder="Title" autocomplete="off" spellcheck="false" aria-label="Title">
+    <button id="urlBtn" type="button" class="btn small" title="Save a URL">URL</button>
+  </div>
+  <div class="field-row" id="urlRow" hidden>
+    <input id="urlInput" class="field" type="text" placeholder="URL" autocomplete="off" spellcheck="false" aria-label="URL">
+  </div>
+  <div class="field-row">
+    <input id="search" class="field" type="text" placeholder="Search folders" autocomplete="off" spellcheck="false" aria-label="Search folders">
+  </div>
+  <div id="list" class="list" role="listbox" aria-label="Folders" tabindex="-1"></div>
+  <footer class="status">
+    <span id="status" class="status-text" role="status" aria-live="polite"></span>
+    <span class="grow"></span>
+    <button id="undoBtn" type="button" class="btn" hidden>Undo</button>
+    <button id="saveBtn" type="button" class="btn primary">Save</button>
+  </footer>
+</main>
+<script type="module" src="src/quicksave.js"></script>
+</body>
+</html>

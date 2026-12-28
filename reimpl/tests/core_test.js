@@ -1,0 +1,488 @@
+// Unit tests for pure core modules — run with: deno test reimpl/tests/
+
+import assert from "node:assert/strict";
+import {
+  stripDiacritics,
+  norm,
+  frecencyBoost,
+  parseTitleTags,
+  composeTitle,
+  normalizeUrl,
+  isSaveableUrl,
+  dayKey,
+  dayLabel,
+  groupByDay,
+  decodeHtmlEntities,
+  titleFromHtml,
+} from "../src/core/util.js";
+import { flattenTree, ancestorChain, childrenOf } from "../src/core/paths.js";
+import { folderScore, rankFolders, bookmarkScore, searchBookmarks } from "../src/core/search.js";
+import { decideSave, applySave } from "../src/core/save.js";
+import { UndoStack, reverseAction } from "../src/core/undo.js";
+import {
+  MAX_RECENT,
+  LAST_SAVE_TTL,
+  pushRecentFolder,
+  bumpUsage,
+  pickGuessFolder,
+  saveIsFresh,
+  makeLastSave,
+} from "../src/core/store.js";
+
+const TREE = [
+  {
+    id: "root________",
+    type: "folder",
+    title: "",
+    children: [
+      {
+        id: "toolbar_____",
+        parentId: "root________",
+        title: "Bookmarks Toolbar",
+        type: "folder",
+        index: 0,
+        children: [
+          {
+            id: "f1",
+            parentId: "toolbar_____",
+            title: "Web Tools",
+            type: "folder",
+            index: 0,
+            children: [
+              {
+                id: "f2",
+                parentId: "f1",
+                title: "Downloaders",
+                type: "folder",
+                index: 0,
+                children: [
+                  {
+                    id: "b1",
+                    parentId: "f2",
+                    title: "wget manual",
+                    url: "https://www.gnu.org/software/wget/",
+                    type: "bookmark",
+                    index: 0,
+                    dateAdded: 100,
+                  },
+                ],
+              },
+              {
+                id: "b2",
+                parentId: "f1",
+                title: "curl - the command line",
+                url: "https://curl.se/docs/manual.html",
+                type: "bookmark",
+                index: 1,
+                dateAdded: 300,
+              },
+            ],
+          },
+          {
+            id: "f3",
+            parentId: "toolbar_____",
+            title: "中文收藏",
+            type: "folder",
+            index: 1,
+            children: [
+              {
+                id: "b3",
+                parentId: "f3",
+                title: "中文标题测试",
+                url: "https://zh.wikipedia.org/wiki/中文",
+                type: "bookmark",
+                index: 0,
+                dateAdded: 200,
+              },
+            ],
+          },
+          {
+            id: "f4",
+            parentId: "toolbar_____",
+            title: "Café Möller",
+            type: "folder",
+            index: 2,
+            children: [],
+          },
+        ],
+      },
+    ],
+  },
+];
+
+// ---------------------------------------------------------------- util
+
+Deno.test("util: stripDiacritics / norm", () => {
+  assert.equal(stripDiacritics("Café Möller"), "Cafe Moller");
+  assert.equal(norm("Café"), "cafe");
+  assert.equal(norm("MiXeD"), "mixed");
+});
+
+Deno.test("util: frecencyBoost", () => {
+  assert.equal(frecencyBoost(0), 1);
+  assert.ok(Math.abs(frecencyBoost(9) - (1 + Math.log2(10) * 0.3)) < 1e-9);
+  assert.ok(frecencyBoost(100) > frecencyBoost(1));
+});
+
+Deno.test("util: parseTitleTags / composeTitle round trip", () => {
+  const p = parseTitleTags("Curl tutorial #linux #tools");
+  assert.equal(p.title, "Curl tutorial");
+  assert.deepEqual(p.tags, ["linux", "tools"]);
+  assert.equal(composeTitle(p.title, p.tags), "Curl tutorial #linux #tools");
+  const plain = parseTitleTags("No tags here");
+  assert.equal(plain.title, "No tags here");
+  assert.deepEqual(plain.tags, []);
+  // a '#' inside the title is not a tag unless at the end
+  const mid = parseTitleTags("C# guide");
+  assert.equal(mid.title, "C# guide");
+  assert.deepEqual(mid.tags, []);
+});
+
+Deno.test("util: normalizeUrl", () => {
+  assert.equal(normalizeUrl("example.com"), "https://example.com/");
+  assert.equal(normalizeUrl("  https://example.com/a?b=1  "), "https://example.com/a?b=1");
+  assert.equal(normalizeUrl("http://example.com/x"), "http://example.com/x");
+  assert.equal(normalizeUrl("javascript:alert(1)"), null);
+  assert.equal(normalizeUrl("not a url"), null);
+  assert.equal(normalizeUrl(""), null);
+});
+
+Deno.test("util: isSaveableUrl", () => {
+  assert.equal(isSaveableUrl("https://example.com"), true);
+  assert.equal(isSaveableUrl("http://example.com"), true);
+  assert.equal(isSaveableUrl("file:///tmp/a"), true);
+  assert.equal(isSaveableUrl("about:blank"), false);
+  assert.equal(isSaveableUrl("javascript:void(0)"), false);
+  assert.equal(isSaveableUrl(""), false);
+});
+
+Deno.test("util: dayKey / dayLabel / groupByDay", () => {
+  const now = new Date(2026, 11, 29, 12, 0, 0).getTime();
+  assert.equal(dayKey(new Date(2026, 11, 29, 1, 0, 0).getTime()), "2026-12-29");
+  assert.equal(dayLabel(new Date(2026, 11, 29, 1, 0, 0).getTime(), now), "Today");
+  assert.equal(dayLabel(new Date(2026, 11, 28, 23, 0, 0).getTime(), now), "Yesterday");
+  assert.equal(dayLabel(new Date(2026, 11, 20, 1, 0, 0).getTime(), now), "2026-12-20");
+  const items = [
+    { id: 1, ts: new Date(2026, 11, 20).getTime() },
+    { id: 2, ts: new Date(2026, 11, 29).getTime() },
+    { id: 3, ts: new Date(2026, 11, 20, 5).getTime() },
+  ];
+  const groups = groupByDay(items, (i) => i.ts, now);
+  assert.equal(groups.length, 2);
+  assert.equal(groups[0].key, "2026-12-29");
+  assert.equal(groups[1].key, "2026-12-20");
+  assert.deepEqual(groups[1].items.map((i) => i.id), [1, 3]);
+});
+
+Deno.test("util: decodeHtmlEntities / titleFromHtml", () => {
+  assert.equal(decodeHtmlEntities("A &amp; B &#39;x&#x27;"), "A & B 'x'");
+  assert.equal(titleFromHtml("<html><head><title> Hi &amp; Bye </title></head></html>"), "Hi & Bye");
+  assert.equal(
+    titleFromHtml('<html><head><meta property="og:title" content="OG Title"></head></html>'),
+    "OG Title",
+  );
+  assert.equal(titleFromHtml("<html><body>no title here</body></html>"), "");
+});
+
+// ---------------------------------------------------------------- paths
+
+Deno.test("paths: flattenTree builds paths and excludes invisible root", () => {
+  const flat = flattenTree(TREE);
+  assert.ok(!flat.byId.has("root________"));
+  assert.equal(flat.byId.size, 8);
+  assert.equal(flat.folders.length, 5); // toolbar, f1, f2, f3, f4
+  const b1 = flat.byId.get("b1");
+  assert.equal(b1.path, "Bookmarks Toolbar > Web Tools > Downloaders > wget manual");
+  assert.deepEqual(b1.pathParts, ["Bookmarks Toolbar", "Web Tools", "Downloaders", "wget manual"]);
+  assert.equal(flat.byId.get("f4").path, "Bookmarks Toolbar > Café Möller");
+  assert.equal(flat.byId.get("f4").title, "Café Möller");
+});
+
+Deno.test("paths: ancestorChain and childrenOf", () => {
+  const flat = flattenTree(TREE);
+  const chain = ancestorChain(flat.byId, "f2");
+  assert.deepEqual(chain.map((n) => n.id), ["toolbar_____", "f1", "f2"]);
+  const kids = childrenOf(flat.nodes, "f1");
+  assert.deepEqual(kids.map((n) => n.id), ["f2", "b2"]);
+});
+
+// ---------------------------------------------------------------- search
+
+Deno.test("search: folderScore steps", () => {
+  const flat = flattenTree(TREE);
+  const f = (id) => flat.byId.get(id);
+  assert.equal(folderScore("downloaders", f("f2")).step, 5); // exact title
+  assert.equal(folderScore("down", f("f2")).step, 4); // prefix
+  assert.equal(folderScore("tools", f("f1")).step, 3); // word start
+  assert.equal(folderScore("eb too", f("f1")).step, 2); // substring in title
+  assert.equal(folderScore("web tools", f("f2")).step, 1); // path only (title is Downloaders)
+  assert.equal(folderScore("tools web", f("f2")).step, 1); // token order is irrelevant
+  assert.equal(folderScore("zzz", f("f1")), null);
+  assert.equal(folderScore("", f("f1")), null);
+  // diacritics + case
+  assert.equal(folderScore("cafe moller", f("f4")).step, 5);
+  assert.equal(folderScore("CAFÉ", f("f4")).step, 4);
+  // CJK substring
+  assert.equal(folderScore("中文", f("f3")).step, 4);
+});
+
+Deno.test("search: rankFolders orders by step then frecency then name", () => {
+  const flat = flattenTree(TREE);
+  const ranked = rankFolders("web", flat.folders, {});
+  assert.equal(ranked[0].folder.id, "f1"); // Web Tools prefix (path-only folder would be f2: "Web Tools" in path)
+  // "web" also matches Downloaders through its path (step 1)
+  assert.ok(ranked.some((r) => r.folder.id === "f2" && r.step === 1));
+  const usage = { f2: 1000 };
+  const ranked2 = rankFolders("web", flat.folders, usage);
+  assert.equal(ranked2[0].folder.id, "f1"); // frecency never crosses a step
+  // same step, higher usage first
+  const ranked3 = rankFolders("tools", flat.folders, { f2: 5 });
+  assert.equal(ranked3[0].folder.id, "f1"); // f1 title match step3, f2 path match step1
+});
+
+Deno.test("search: bookmarkScore / searchBookmarks", () => {
+  const flat = flattenTree(TREE);
+  assert.equal(bookmarkScore("wget", flat.byId.get("b1")).step, 4);
+  assert.equal(bookmarkScore("manual", flat.byId.get("b1")).step, 3);
+  assert.equal(bookmarkScore("gnu.org", flat.byId.get("b1")).step, 1); // url hit
+  assert.equal(bookmarkScore("中文", flat.byId.get("b3")).step, 4);
+  assert.equal(bookmarkScore("zzz", flat.byId.get("b1")), null);
+
+  const both = searchBookmarks("web", flat.nodes, { scope: "both" });
+  assert.ok(both.find((r) => r.node.id === "b1")); // path "Bookmarks Toolbar > Web Tools > Downloaders > wget manual"
+  assert.ok(both.find((r) => r.node.id === "f1"));
+  const foldersOnly = searchBookmarks("web", flat.nodes, { scope: "folders" });
+  assert.ok(foldersOnly.every((r) => r.node.type === "folder"));
+  assert.ok(foldersOnly.find((r) => r.node.id === "f1"));
+  const bmOnly = searchBookmarks("manual", flat.nodes, { scope: "bookmarks" });
+  // b1 matches on title (step 3), b2 matches on URL (manual.html, step 1)
+  assert.deepEqual(bmOnly.map((r) => r.node.id), ["b1", "b2"]);
+  const byName = searchBookmarks("web", flat.nodes, { scope: "both", sort: "name" });
+  // folders before bookmarks; within folders name order
+  const types = byName.map((r) => r.node.type);
+  assert.equal(types.indexOf("bookmark"), types.filter((t) => t === "folder").length);
+  const byDate = searchBookmarks("web", flat.nodes, { scope: "bookmarks", sort: "date" });
+  // both b1 and b2 match through the "Web Tools" path; date desc -> b2 (300) then b1 (100)
+  assert.deepEqual(byDate.map((r) => r.node.id), ["b2", "b1"]);
+});
+
+Deno.test("search: project folder fields", () => {
+  const folders = [
+    { id: "a", title: "Work", path: "Bookmarks Toolbar > Work" },
+    { id: "b", title: "Work", path: "Other Bookmarks > Work" },
+    { id: "c", title: "Web Tools", path: "Bookmarks Toolbar > Web Tools" },
+  ];
+  const r = rankFolders("work", folders, { b: 3 });
+  assert.equal(r.length, 2);
+  assert.equal(r[0].folder.id, "b"); // same step 5 -> frecency decides
+});
+
+// ---------------------------------------------------------------- save
+
+Deno.test("save: decideSave cases", () => {
+  assert.deepEqual(decideSave({ existing: [], folderId: "f1", title: "T" }), { action: "create" });
+  const inFolder = [{ id: "b1", parentId: "f1", title: "T" }];
+  assert.deepEqual(decideSave({ existing: inFolder, folderId: "f1", title: "T" }), {
+    action: "noop",
+    bookmarkId: "b1",
+  });
+  assert.deepEqual(decideSave({ existing: inFolder, folderId: "f1", title: "New" }), {
+    action: "rename",
+    bookmarkId: "b1",
+    prevTitle: "T",
+  });
+  const elsewhere = [{ id: "b2", parentId: "f9", title: "T" }];
+  assert.deepEqual(decideSave({ existing: elsewhere, folderId: "f1", title: "T" }), {
+    action: "move",
+    bookmarkId: "b2",
+    prevTitle: "T",
+    prevParentId: "f9",
+  });
+  assert.deepEqual(decideSave({ existing: elsewhere, folderId: "f1", title: "New" }), {
+    action: "move_rename",
+    bookmarkId: "b2",
+    prevTitle: "T",
+    prevParentId: "f9",
+  });
+});
+
+function fakeApi() {
+  const calls = [];
+  let nextId = 0;
+  return {
+    calls,
+    create: async (d) => {
+      calls.push(["create", d]);
+      return { id: "new" + ++nextId, ...d };
+    },
+    update: async (id, c) => {
+      calls.push(["update", id, c]);
+      return { id, ...c };
+    },
+    move: async (id, d) => {
+      calls.push(["move", id, d]);
+      return { id, ...d };
+    },
+    remove: async (id) => {
+      calls.push(["remove", id]);
+    },
+  };
+}
+
+Deno.test("save: applySave call sequences and undo records", async () => {
+  const api = fakeApi();
+  const r1 = await applySave(api, { action: "create" }, { folderId: "f1", title: "T", url: "https://e.x/" });
+  assert.equal(r1.action, "create");
+  assert.deepEqual(r1.undo, { kind: "create", bookmarkId: "new1", parentId: "f1" });
+  assert.deepEqual(api.calls[0], ["create", { parentId: "f1", title: "T", url: "https://e.x/" }]);
+
+  const r2 = await applySave(api, { action: "rename", bookmarkId: "b1", prevTitle: "Old" }, {
+    folderId: "f1",
+    title: "New",
+    url: "https://e.x/",
+  });
+  assert.deepEqual(r2.undo, { kind: "rename", bookmarkId: "b1", prevTitle: "Old" });
+  assert.deepEqual(api.calls[1], ["update", "b1", { title: "New" }]);
+
+  const r3 = await applySave(api, {
+    action: "move_rename",
+    bookmarkId: "b2",
+    prevTitle: "T",
+    prevParentId: "f9",
+  }, { folderId: "f1", title: "New", url: "https://e.x/" });
+  assert.deepEqual(r3.undo, {
+    kind: "move_rename",
+    bookmarkId: "b2",
+    prevParentId: "f9",
+    prevTitle: "T",
+  });
+  assert.deepEqual(api.calls.slice(2, 4), [
+    ["move", "b2", { parentId: "f1" }],
+    ["update", "b2", { title: "New" }],
+  ]);
+
+  const r4 = await applySave(api, { action: "noop", bookmarkId: "b1" }, {
+    folderId: "f1",
+    title: "T",
+    url: "https://e.x/",
+  });
+  assert.equal(r4.undo, null);
+  assert.equal(api.calls.length, 4);
+});
+
+// ---------------------------------------------------------------- undo
+
+Deno.test("undo: stack limit and LIFO", () => {
+  const s = new UndoStack(3);
+  s.push({ kind: "create", n: 1 });
+  s.push({ kind: "create", n: 2 });
+  s.push({ kind: "create", n: 3 });
+  s.push({ kind: "create", n: 4 });
+  assert.equal(s.size, 3);
+  assert.equal(s.pop().n, 4);
+  assert.equal(s.pop().n, 3);
+  assert.equal(s.pop().n, 2);
+  assert.equal(s.pop(), null);
+});
+
+Deno.test("undo: reverseAction kinds", async () => {
+  const api = fakeApi();
+  await reverseAction(api, { kind: "create", bookmarkId: "b1" });
+  await reverseAction(api, { kind: "rename", bookmarkId: "b1", prevTitle: "Old" });
+  await reverseAction(api, { kind: "move", bookmarkId: "b1", prevParentId: "f9" });
+  await reverseAction(api, { kind: "move_rename", bookmarkId: "b1", prevParentId: "f9", prevTitle: "Old" });
+  await reverseAction(api, { kind: "delete", parentId: "f1", title: "T", url: "https://e.x/" });
+  await reverseAction(api, {
+    kind: "delete_batch",
+    shots: [
+      { parentId: "f1", title: "A", url: "https://a/" },
+      { parentId: "f1", title: "B", url: "https://b/" },
+    ],
+  });
+  assert.deepEqual(api.calls[0], ["remove", "b1"]);
+  assert.deepEqual(api.calls[1], ["update", "b1", { title: "Old" }]);
+  assert.deepEqual(api.calls[2], ["move", "b1", { parentId: "f9" }]);
+  assert.deepEqual(api.calls[3], ["move", "b1", { parentId: "f9" }]);
+  assert.deepEqual(api.calls[4], ["update", "b1", { title: "Old" }]);
+  assert.deepEqual(api.calls[5], ["create", { parentId: "f1", title: "T", url: "https://e.x/" }]);
+  assert.equal(api.calls.length, 8);
+  await assert.rejects(() => reverseAction(api, { kind: "nope" }));
+});
+
+// ---------------------------------------------------------------- store
+
+Deno.test("store: recent folders dedupe and cap", () => {
+  let r = [];
+  for (let i = 0; i < MAX_RECENT + 2; i++) r = pushRecentFolder(r, "f" + i, "P > f" + i);
+  assert.equal(r.length, MAX_RECENT);
+  assert.equal(r[0].id, "f" + (MAX_RECENT + 1));
+  r = pushRecentFolder(r, "f3", "P > f3");
+  assert.equal(r.length, MAX_RECENT);
+  assert.equal(r[0].id, "f3");
+  assert.equal(r.filter((x) => x.id === "f3").length, 1);
+});
+
+Deno.test("store: bumpUsage", () => {
+  const u = bumpUsage({}, "f1");
+  assert.deepEqual(u, { f1: 1 });
+  const u2 = bumpUsage(u, "f1");
+  assert.deepEqual(u2, { f1: 2 });
+  assert.deepEqual(u, { f1: 1 }); // original untouched
+});
+
+Deno.test("store: pickGuessFolder precedence", () => {
+  const folders = [{ id: "f1" }, { id: "f2" }, { id: "f3" }];
+  assert.equal(
+    pickGuessFolder({
+      folders,
+      existingBookmark: { parentId: "f2" },
+      recentFolders: [{ id: "f1" }, { id: "f3" }],
+      usageCounts: { f3: 99 },
+      homeFolder: { id: "f1" },
+    }),
+    "f2",
+  );
+  assert.equal(
+    pickGuessFolder({
+      folders,
+      existingBookmark: null,
+      recentFolders: [{ id: "f1" }, { id: "f3" }],
+      usageCounts: { f3: 5 },
+      homeFolder: { id: "f1" },
+    }),
+    "f3",
+  );
+  assert.equal(
+    pickGuessFolder({
+      folders,
+      existingBookmark: null,
+      recentFolders: [{ id: "gone" }],
+      usageCounts: {},
+      homeFolder: { id: "f1" },
+    }),
+    "f1",
+  );
+  assert.equal(
+    pickGuessFolder({ folders, existingBookmark: null, recentFolders: [], usageCounts: {}, homeFolder: null }),
+    null,
+  );
+  // stale existing parent (folder deleted) is not used
+  assert.equal(
+    pickGuessFolder({
+      folders,
+      existingBookmark: { parentId: "gone" },
+      recentFolders: [{ id: "f3" }],
+      usageCounts: {},
+    }),
+    "f3",
+  );
+});
+
+Deno.test("store: lastSave freshness TTL boundary", () => {
+  const now = 1_000_000_000_000;
+  const rec = makeLastSave({ kind: "create", bookmarkId: "b1" }, "https://e.x/", now);
+  assert.equal(saveIsFresh(rec, now + LAST_SAVE_TTL), true);
+  assert.equal(saveIsFresh(rec, now + LAST_SAVE_TTL + 1), false);
+  assert.equal(saveIsFresh(null, now), false);
+  assert.equal(saveIsFresh({ kind: "create" }, now), false);
+});
