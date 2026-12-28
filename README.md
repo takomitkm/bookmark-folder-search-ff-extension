@@ -23,9 +23,9 @@
 | 1 | 样本与 Manifest 审计 | ✅ 完成 → [docs/phase1-sample-manifest-audit.md](docs/phase1-sample-manifest-audit.md) |
 | 2 | Firefox 原生 API 覆盖审计 | ✅ 完成 → [docs/phase2-firefox-api-coverage.md](docs/phase2-firefox-api-coverage.md) |
 | 3 | QBF 独有行为逆向 | ✅ 完成 → [docs/phase3-qbf-unique-behavior.md](docs/phase3-qbf-unique-behavior.md) |
-| 4 | 动态验证 | 未开始 |
-| 5 | 最终实现规格 | 未开始 |
-| 6 | 分批实现 | 未开始 |
+| 4 | 动态验证 | ✅ 完成 → [docs/phase4-dynamic-verification.md](docs/phase4-dynamic-verification.md) |
+| 5 | 最终实现规格 | ✅ 完成 → [docs/phase5-implementation-spec.md](docs/phase5-implementation-spec.md) |
+| 6 | 分批实现 | 进行中 |
 
 ## 仓库结构
 

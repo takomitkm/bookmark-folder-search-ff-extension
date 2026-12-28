@@ -230,4 +230,21 @@ QBF 的搜索是**自建的多层匹配**，不是 `bookmarks.search()`：
 
 ---
 
+## 13. 补充与勘误（后续取证，2026-12-29）
+
+- **结果上限**：Save 模式文件夹搜索列表 **30** 行；Find **200** 行（带 "200 of N shown" 行可展开）；文件夹浏览 **2000** 行（`popup.js:13777`, `2769`）。
+- **Save 树的三条带**：`Pinned`（Home + quickLinks）→ `Recent`（最近 3 个）→ `Library`（根）三条标题带，可折叠，折叠状态存 `popupState.treeBandsFolded`（`popup.js:12924-12980`）。
+- **Save 的「无匹配 → 新建文件夹」行**：搜索无结果时显示 "New folder '<query>' in <parent>"，Enter 创建+选中+保存（`popup.js:5352-5360, 14061-14139`）。
+- **Save 写入前校验**：`pageIsSaveable()` 要求 `^(https?|file):`；`saveAction()` 决定 Save 按钮可用性；`writeInFlight`/`batchWriteInFlight`/`deletesOut` 防并发写（`popup.js:4548-4553, 512-531`）。"checked before written" 即这些 gate + 写后 `.catch`，没有一个单独的校验 API 调用。
+- **Enter 家族（Save）**：`⏎` 保存；`⇧⏎` 保存并保持窗口；`⌘⏎` "Also save to" 多目标；`⌥⏎` 保存并 reveal（`popup.js:8131-8141, 3690-3697`）。
+- **Enter 家族（Find）**：`⏎` 在当前 tab 打开并关窗口；`⌘⏎` 新 tab；`⇧⏎` 新窗口；`⌥⏎` Reveal 到 Save；文件夹行 `⏎`/`→` 进入浏览（`popup.js:5434-5444, 8811-8823, 8744-8751`）。`F2` 重命名；`⌘⌫` 删除（banner Undo 兜底）。
+- **Find 排序细节**：结果里文件夹优先于书签；name 升序 / date 降序方向固定（无 UI 切换）；行显示 title + 父文件夹名（≤9 字符 meta），tooltip 里放完整路径/URL/date（`popup.js:13773, 13911-13952, 219`）。
+- **设置视图分组**：`Appearance · Saving · Home folder · Shortcuts · Motion · Snapshots · Data · About`（`SETTINGS_UI`, `popup.js:1347-1503`）。
+- **没有 UI 效果的设置**：`deleteHoldDelay` / `holdStayDelay` / `doubleEscDelay` 在 11.8 已无读取者（v10.7 的 hold-to-delete 已删）；`enterSaveDelay` 不再控制保存后关闭；`skipDeleteConfirm` 只被设置开关读写（删除路径不查它）；`searchSortAsc` 无 UI 翻转。→ 重实现不需要模拟这些死键。
+- **Find 的写入口**：Find 模式隐藏 Save/Remove 条按钮，只有 `⌘⌫` 删除、`F2`/菜单重命名（`popup.js:4820`）。
+- **Undo 类型补全**：还有 `ql-multidelete` / `rl-multidelete`（恢复 quickLinks/recentFolders）、`close_tab`（重开标签页）、`pins_reorder`、`tree_reorder_batch`（`popup.js:15101-15352`）。
+- **模式记忆**：`appMode` 存 `popupState.appMode`，重开恢复；进入 Find 时把 scope 重置为 `both`（`popup.js:12576-12577, 5138-5141`）。
+
+---
+
 *Phase 3 结束。*
