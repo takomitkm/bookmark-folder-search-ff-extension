@@ -1,7 +1,7 @@
-# Phase 6：分批实现记录（D1–D3）
+# Phase 6：分批实现记录（D1–D4）
 
 > 实现目录：`reimpl/`（见 [reimpl/README.md](../reimpl/README.md)）。
-> 规格依据：`docs/phase5-implementation-spec.md` §8。
+> 规格依据：`docs/phase5-implementation-spec.md` §8；D4 依据 `docs/HANDOFF.md` §D4。
 
 ## D1 — 骨架 + core + background + Quick Save
 
@@ -26,18 +26,33 @@
 - `src/window.js`：Tabs（`tabs.query({})` 排除本窗口、按窗口分组、标题/URL 过滤、已书签 ✓ 标记、Enter 切换、`Close tab`/`⌘⌫` 关闭 + `close_tab` Undo、`Remove` 按钮变 `Close tab`）；History（`history.search({text:"",startTime,maxResults:2000})` + `sessions.getRecentlyClosed({maxResults:25})`、Visited/Closed/Both 与 Today/7 days/30 days 下拉、按天分组、Enter 打开）。
 - 测试：`deno test reimpl/tests/` → **28 passed / 0 failed**；`deno lint src/` 干净；冒烟安装成功。
 
+## D4 — 设置页 + 导出/导入 + Home + Pinned 带（commit `751fdc2` + `9538523`）
+
+- `src/core/settings.js`（纯，commit `751fdc2`）：活键 defaults（phase3 §13 死键一律不建模）、`validateSettings`（类型 + 枚举 + 范围钳制）、`buildSettingsExport`/`importSettings`（`_homeFolder`/`_quickLinks`/`_homePinIndex`/`_exportVersion`/`_exportDate` 形状）、`resolveFolderRef`（先 id 后唯一 path，缺失/歧义 → null 不猜，= QBF `importedFolder`）、pin 带纯函数（`pinnedRowIds`/`reorderPins`/`movePin`/`pinStateFromOrder`/`recentBandIds`）、`effectiveHome`（Home 失效回退 Bookmarks Toolbar）、`effectiveQuickSaveCloseDelay`（<300ms=off、cap 3000）、`hhmmToMinutes`/`minutesToHhmm`/`exportStamp`。测试 +12 项。
+- 主窗口：⚙ 设置视图（Appearance · Saving · Home folder · Motion · Snapshots · Data · About 七组，只暴露活键；改动即写 storage；Reset 带 Undo）；Data 组导出/导入设置 JSON（导出文件名 QBF 戳；导入按 path 解析跨 profile 文件夹引用，缺失 pin 计数）；Save 树三带（Pinned = Home 按 `homePinIndex` + quickLinks、Recent 前 3、Library）+ 可折叠带头；行右键菜单 Pin/Unpin/Set as Home（根不可 pin、Home 恒 pin）；⌃/⌘+Alt+↑↓ 移 pin 一位并记 `pins_reorder` Undo；Home 变更记 `home_change` Undo。
+- 保存行为：`qsEnterAutoSave=false`（"Confirm with a second Return"）时第一 Enter 只选中文件夹（行 `.armed` + 状态条提示），第二 Enter 才保存；保存后按 `saveCloseDelay` 自动关窗（任意按键取消）。
+- Quick Save：默认列表 = pin 带 + 前 3 Recent（与窗口一致的 Home 标记）；同样的两段 Enter 确认；关闭延时走 `effectiveQuickSaveCloseDelay(qsCloseDelay)`。
+- background：`qbf:devOpenPage` dev 钩子（HANDOFF §5.2），供 BiDi 打开扩展自身页面做 DOM 驱动验证。
+- **验证升级（对 HANDOFF §5.1 假设的修正）**：BiDi **可以**驱动扩展自身页面——先用 `browsingContext.create` 开空标签（URL 给 `moz-extension://` 会落回 about:blank），再 `browsingContext.navigate` 过去即成（`p6_d4_dom*.py` 三支脚本全 PASS：设置组渲染/开关持久化、带序 + Home 位置、导出文件形状、跨 profile 导入按 path 还原、pin 移动 + Ctrl+Z 还原、quicksave 带序 + 两段 Enter 不误写）。DOM 验证还抓出一个真 bug：导入解析原用页面打开时的 `state.folders` 快照，树变更后按 path 解析会解析到旧 id——已改为导入前 `loadIndex()` 现读树。
+- 测试：`deno test reimpl/tests/` → **40 passed / 0 failed**；`deno lint reimpl/src/` 干净；冒烟安装成功。
+
 ## 已知限制与延后
 
-- **UI 未在真机做点击级自动化验证**：Phase 4 发现 Firefox BiDi 不允许导航到 `moz-extension://`；本轮验证覆盖 = 纯逻辑 Deno 单测 + Firefox 安装冒烟 + lint；QUICK SAVE/窗口的 DOM 交互未驱动。
-- 延后项（规格 §1.3）：设置页、快照备份、`folderWords` 学习与页面正文读取、`quickLinks`/Home 文件夹、Tabs 折叠/自定义窗口名、多标签/多文件夹批量保存、标签多选。
+- ~~UI 未在真机做点击级自动化验证~~：D4 已用 BiDi 驱动扩展自身页面（`browsingContext.create` 空标签 + `navigate` 到 `moz-extension://`）覆盖设置/带/pin/两段 Enter；QBF **原扩展**的 UI 点击级走查仍缺（其窗口只能由用户手势打开）。
+- 延后项（HANDOFF §3）：D5 快照备份、D6 批量保存、D7 Tabs 打磨、D8 推荐增强、D9 全 UI 点击级自检页。
 - `prompt()` 用于 Find 重命名（简单实现，后续可换内联输入）。
 - Enter 打开书签用 `tabs.create`（新标签），未照搬 QBF「当前标签打开并关窗」；文档已在规格再说明。
+- 设置键建模范围 = **活键**（`saveCloseDelay`/`qsCloseDelay`/`qsEnterAutoSave`/外观 5 键/动画 2 键/快照 6 键）+ Home/pin 存储键；QBF 11.8 死键与 45 个 EXPORT_ONLY 色键未实现（导出文件不含它们——跨 QBF↔reimpl 互导时 QBF 会按 defaults 补齐）。
 
 ## 复现
 
 ```bash
-deno test reimpl/tests/          # 28 passed
+deno test reimpl/tests/          # 40 passed
 deno lint reimpl/src/            # clean
 # 打包并在 Firefox 162 临时安装（本地脚本，不入库）：
 #   .tmp/scripts/p6_smoke_reimpl.py → webExtension.install OK
+# BiDi DOM 级验证（D4）：
+#   .tmp/scripts/p6_d4_dom.py    设置视图/带/导出 → PASS
+#   .tmp/scripts/p6_d4_dom2.py   导入按 path/pin 移动+Undo → PASS
+#   .tmp/scripts/p6_d4_dom3.py   quicksave 带序/两段 Enter → PASS
 ```

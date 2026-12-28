@@ -1,4 +1,4 @@
-# HANDOFF — 延后项交接（2026-12-29）
+# HANDOFF — 延后项交接（2026-12-29，D4 完成后更新）
 
 > 给下一个会话的开工包：当前状态、延后项清单（含 QBF 行为证据与验收标准）、本机验证环境与脚本配方、已知坑。
 > 本文随仓库推送；工作现场（脚本/XPI/实验数据）在本地 `S:\apps\llm\agentwork\qbf-reimpl\.tmp\`（gitignored，机器更换需按 §4 重建）。
@@ -6,30 +6,34 @@
 ## 1. 当前状态（接手前已核实）
 
 - 仓库：https://github.com/takomitkm/qbf-reimpl （public，Apache-2.0，`main`）
-- 本地工作树：`S:\apps\llm\agentwork\qbf-reimpl`，**干净**，远端 `main` = **`9c96268`**。
+- 本地工作树：`S:\apps\llm\agentwork\qbf-reimpl`，**干净**，远端 `main` = **`9538523`**。
 - 已完成并推送：
   - 任务书 `docs/TASK.md`（用户原文）
   - Phase 1–5 报告：`docs/phase1…phase5-*.md`
-  - Phase 6 D1–D3 实现：`reimpl/`（`04d9366` / `7bd7833` / `9c96268`），实现记录 `docs/phase6-implementation-notes.md`
-- 验证状态：`deno test reimpl/tests/` → **28 passed / 0 failed**；`deno lint reimpl/src/` 干净；Firefox 162 BiDi `webExtension.install` 冒烟安装 OK。**UI 未做点击级验证**（原因与出路见 §5）。
+  - Phase 6 实现：D1–D3（`04d9366` / `7bd7833` / `9c96268`）、HANDOFF 包（`0d9e86d`）、**D4**（`751fdc2` core + `9538523` UI），实现记录 `docs/phase6-implementation-notes.md`
+- 验证状态：`deno test reimpl/tests/` → **40 passed / 0 failed**；`deno lint reimpl/src/` 干净；Firefox 162 BiDi 冒烟安装 OK。**D4 已做 BiDi DOM 级验证**（见 §5.2 修正：`browsingContext.create` 空标签 + `navigate` 可达 `moz-extension://`，三支脚本 `.tmp/scripts/p6_d4_dom*.py` 全 PASS）。QBF 原扩展 UI 仍未点击级走查（§5.1）。
 - 样本：QBF **v11.8.1**，SHA-256 `d7aaedfd00324af60b275b6084853be1746b6156f27d8a1242756ffca0cd50ed`（AMO file 5465498）；下载/校验见 `samples/README.md`。原 XPI 与解压树在 `.tmp/dl-qbf-11.8.1/`、`.tmp/x-qbf-11.8.1/`（**不入库**；上游 MIT，只引用不复刻）。
 - 用户口径（本任务线）：「自动继续后续任务，有问题再停下来」+「做一步推一步」（每个定义好的 diff 单独 commit + `env -u GITHUB_TOKEN git push`；GITHUB_TOKEN env 会 403）。
 
 ## 2. 重实现现状速览（`reimpl/`）
 
 - **MV3**（`background.scripts` + `type:module`；Firefox 不支持 MV3 `service_worker`）、Firefox ≥142、零第三方运行时依赖。
-- 入口：toolbar action → `quicksave.html`（Quick Save）；`toggle-qbf`（Ctrl+Shift+F）与工具栏右键菜单 → 单实例 `window.html`（Save/Find/Tabs/History 四模式已可用）。
-- 纯逻辑模块（Deno 可测）：`src/core/{util,paths,search,save,undo,store,history}.js`；打分/排序/推荐规则/Undo 语义的规格在 `docs/phase5-implementation-spec.md` §2。
-- 存储键（只用 `storage.local/session`）：`recentFolders, folderUsageCounts, homeFolder, qbfWindowBounds, lastSave(session)`。
+- 入口：toolbar action → `quicksave.html`（Quick Save）；`toggle-qbf`（Ctrl+Shift+F）与工具栏右键菜单 → 单实例 `window.html`（Save/Find/Tabs/History/Settings 五视图）。
+- 纯逻辑模块（Deno 可测）：`src/core/{util,paths,search,save,undo,store,history,settings}.js`；打分/排序/推荐规则/Undo 语义的规格在 `docs/phase5-implementation-spec.md` §2；设置/带/pin 规格在 `docs/phase6-implementation-notes.md` D4 段。
+- 存储键：`recentFolders, folderUsageCounts, homeFolder, homePinIndex, quickLinks, qbfWindowBounds, lastSave(session)` + 活设置键（`saveCloseDelay, qsCloseDelay, qsEnterAutoSave, uiCornerStyle, showBorders, showModeEmojis, showButtonTooltips, themeMode, animationsDisabled, animationSpeed, snapshotSchedule, snapshotTime, snapshotRetention, snapshotBundleSettings, snapshotAutoDownload, snapshotLastRun`）。
+- 撤销动作 kinds：`create/rename/move/move_rename/delete/delete_batch/close_tab` + D4 新增 `pins_reorder`（带 `quickLinks`+`homePinIndex` 快照）、`home_change`（带 `prevHome`）、`settings_reset`（带 `prev` 全量键快照）。
 
 ## 3. 延后项清单（按建议实施顺序，= 后续 diff）
 
-每项都给：做什么 → QBF 行为证据（docs/phase3 章节 + 样本 `file:line`，样本根 `.tmp/x-qbf-11.8.1/`）→ 验收。
+### ~~D4 设置页 + 导出/导入 + Home 文件夹 + Pinned 带~~（✅ 完成，`751fdc2`+`9538523`）
 
-### D4 设置页 + 导出/导入 + Home 文件夹 + Pinned 带
-- 做什么：Settings 视图（分组参照 QBF：Appearance · Saving · Home folder · Shortcuts · Motion · Snapshots · Data · About）；只暴露**活键**——`recentFolders/folderUsageCounts/homeFolder/qbfWindowBounds` 之外的行为键：`qsEnterAutoSave` 等价（第二回车确认）、`skipSaveConfirm`、（可选）保存/关闭延时。JSON 导出/导入：按 SETTINGS_DEFAULTS 类型校验、未知键忽略；**文件夹引用按 `{id,path}` 存储、跨 profile 用 path 解析**（QBF 的 `importedFolder`）。主窗口 Save 的树加 Pinned 带：Home 首位 + `quickLinks`（存储 `quickLinks: [{id,path}]`、`homePinIndex`），拖拽/⌥⌘↑↓ 排序。
-- 证据：phase3 §9.1（键清单+哪些是死键：`deleteHoldDelay/holdStayDelay/doubleEscDelay/enterSaveDelay/skipDeleteConfirm` 在 11.8 已无读取者——**别实现死键**）；§13 设置分组；`popup.js:388-468`（defaults）、`2243-2310`（importedFolder/import）、`1347-1503`（SETTINGS_UI 分组）、`12924-12980`（Pinned/Recent 带）、`6201`（pins_reorder undo）。
-- 验收：设置改动立即生效并持久；导出的 JSON 在另一 profile 导入后 Home/pins 按 path 恢复；新 core 模块（如 `settings.js`）有 Deno 单测。
+- 交付：`core/settings.js`（活键 defaults/类型校验导入/导出形状/path 解析/带纯函数）+ 主窗口 Settings 视图（七组）+ 导出/导入 JSON + Save 树 Pinned/Recent/Library 三带 + Pin/Unpin/Set as Home 右键 + ⌃⌘Alt+↑↓ 移 pin + `pins_reorder`/`home_change`/`settings_reset` Undo + 两段 Enter 确认 + `saveCloseDelay` 自动关窗 + quicksave pin 带与两段 Enter。
+- 验证：Deno 单测 40 项全绿；BiDi DOM 验证三支脚本全 PASS（设置组渲染/带序/Home 位置/导出形状/跨 profile 导入按 path/pin 移动+Undo/quicksave 两段 Enter）。
+- **实现决策记录**（后续 diff 可能用到）：
+  - 死键不建模（`deleteHoldDelay/holdStayDelay/doubleEscDelay/enterSaveDelay/skipDeleteConfirm/skipSaveConfirm/bfShowNonEmpty`——11.8 全部无读取者）；导出文件不含 QBF 的 45 个 EXPORT_ONLY 色键，与 QBF 互导时对方按 defaults 补齐。
+  - **导入解析前必须现读树**（`loadIndex()`），不能用品面打开时的 `state.folders` 快照——DOM 验证抓出的真 bug。
+  - Home 失效（文件夹被删）回退 Bookmarks Toolbar（= QBF `liveHome()`+默认根语义）；Home 恒在 pin 带内且不可 Unpin；根不可 pin。
+  - `qsCloseDelay` <300ms = 不延时（QBF `closeDelay()` 语义）；主窗口自动关窗任意按键取消（简化版 QBF `makeAutoClose`——只做了 key-cancel，未做指针移动取消）。
 
 ### D5 快照/备份（bookmarks → Netscape HTML）
 - 做什么：`alarms` 每日 `qbf-snapshot`（可选 schedule off/daily/weekly/monthly + 时间），错过启动补跑；生成**Netscape Bookmark HTML**；存储或（可选 `downloads` 权限）下载；保留 N 份（默认 3，clamp 1–30）。Settings 里加「Snapshot now / Export bookmarks / Export settings」按钮。
@@ -74,10 +78,10 @@
 
 ## 5. 已知缺口与出路
 
-1. **QBF 原扩展 UI 未点击级验证**（Phase 3 结论是静态+局部实测）：BiDi 禁止 `browsingContext.navigate` 到 `moz-extension://`，QBF 的窗口只能由它自己的 command/menu（需真实用户手势）打开。出路：(a) 用户手动装 QBF 走查，agent 记录；(b) OS 级输入自动化（重，暂不做）。
-2. **reimpl 自身可做点击级验证**：扩展**自己** `tabs.create(runtime.getURL(...))` 打开的页面会出现在 `browsingContext.getTree` 里，BiDi 可对该 context `script.evaluate`（Phase 4 harness 已走通）。建议 D9：给 reimpl background 加 dev 消息（如 `qbf:devOpenPage`）开自己的 `window.html/quicksave.html` 为标签页，再用 DOM dispatch 驱动 + 断言 `bookmarks` 状态。
-3. 未实测项（phase4 §5）：E4 `action.openPopup` 手势约束（FF<149）、E9 快照/可选权限流程、E10 history/sessions 字段逐项、`storage.session` 跨 background 重载生命周期、多窗口 undo 不共享（静态结论）。
-4. Phase 3 §12 开放问题：`tree_reorder_batch`/`pins_reorder` 的 UI 触发（拖拽路径未逐行读）——做 D4 前先看 `popup.js:6612,6201` 附近。
+1. **QBF 原扩展 UI 未点击级验证**（Phase 3 结论是静态+局部实测）：QBF 的窗口只能由它自己的 command/menu（需真实用户手势）打开，`browsingContext.create` 直导航到其 `moz-extension://` 页会落回 about:blank。出路：(a) 用户手动装 QBF 走查，agent 记录；(b) OS 级输入自动化（重，暂不做）。
+2. **reimpl 自身可做点击级验证（已在 D4 落地并修正认知）**：BiDi **可以**驱动扩展自己的页面——`browsingContext.create` 先开空标签，再 `browsingContext.navigate` 到 `moz-extension://<uuid>/<page>`（create 时直接给扩展 URL 无效）；uuid 从 profile `prefs.js` 的 `extensions.webextensions.uuids` 读（注意值是转义 JSON，按 `user_pref("...uuids", "...")` 整段取出再反转义）。evaluate 的返回若不是页面侧 `JSON.stringify` 过的字符串，BiDi 会把它序列化成 pair-list——统一走 p4lib.evjson 的包裹姿势。配方见 `.tmp/scripts/p6_d4_dom*.py`。
+3. 未实测项（phase4 §5）：E4 `action.openPopup` 手势约束（FF<149）、E9 快照/可选权限流程（D5 要用到）、E10 history/sessions 字段逐项、`storage.session` 跨 background 重载生命周期、多窗口 undo 不共享（静态结论）。
+4. Phase 3 §12 开放问题：拖拽排序（D4 只做了键盘 ⌃⌘Alt+↑↓ 与右键菜单；拖拽路径未做，QBF 有 6px 阈值 ghost 拖拽）。
 
 ## 6. 硬约束（每个 diff 都适用）
 
@@ -90,8 +94,8 @@
 
 ```bash
 cd S:\apps\llm\agentwork\qbf-reimpl
-git log --oneline -3        # 应为 9c96268 开头；若 GitHub 更新过先 git pull
+git log --oneline -3        # 应为 9538523 开头；若 GitHub 更新过先 git pull
 git status --porcelain      # 应为空
-deno test reimpl/tests/     # 28 passed
+deno test reimpl/tests/     # 40 passed
 deno lint reimpl/src/       # clean
 ```

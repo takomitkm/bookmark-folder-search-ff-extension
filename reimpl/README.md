@@ -17,6 +17,7 @@ or shadowed.
 | D1 | Skeleton + core modules + background + **Quick Save** popup + unit tests | done |
 | D2 | Main window: **Save** + **Find** modes, shared undo, `#tag` chips, toggle-qbf + context menu | done |
 | D3 | Main window: **Tabs** + **History** modes (window grouping, filters, day groups, close/undo) | done |
+| D4 | **Settings view** (live keys; JSON export/import with cross-profile path resolution), Home folder + **Pinned/Recent bands** with pin reorder + undo, "Confirm with a second Return", save auto-close | done |
 
 ## Loading (Firefox 142+)
 
@@ -33,6 +34,7 @@ The extension is MV3 with an ES-module event page (`background.scripts` +
 ```
 manifest.json
 quicksave.html / src/quicksave.js   Quick Save popup
+window.html / src/window.js         Main window (Save/Find/Tabs/History/Settings)
 src/background.js                   folder index (getTree), change invalidation, title fetch
 src/core/util.js                    text/url/tag/day helpers (pure)
 src/core/paths.js                   flatten bookmarks.getTree() into paths
@@ -41,6 +43,7 @@ src/core/save.js                    duplicate-safe save planning (pure)
 src/core/undo.js                    undo stack + reversal (pure)
 src/core/store.js                   recent folders, usage counts, guess rule (pure)
 src/core/history.js                 tabs/history helpers: filters, day groups (pure)
+src/core/settings.js                settings validation/import-export, pin bands, Home (pure)
 tests/core_test.js                  Deno unit tests for src/core/*
 qbf.css                             shared styles (light/dark)
 ```
@@ -61,13 +64,25 @@ deno test reimpl/tests/
   title = noop, same folder + new title = rename, other folder = move
   (+rename), none = create. Duplicates are moved, never copied.
 - **Undo**: per-popup stack (max 20) + `storage.session.lastSave` (10 min TTL)
-  for a single cross-open undo.
+  for a single cross-open undo; also reverses pin-band reorders, Home changes
+  and settings resets.
 - **Tags**: QBF stores tags as trailing `#tokens` inside the bookmark title;
   `parseTitleTags`/`composeTitle` round-trip that format.
 - **Guess**: existing bookmark parent → most-used recent folder → home folder
   → none (simple explainable rule; a new design, not QBF's learned scorer).
 - **URL save**: a URL field in Quick Save with `normalizeUrl` + title fetch via
   the background page.
+- **Settings**: only keys with a live effect in QBF 11.8 (dead keys are left
+  out — see phase3 §13). Import validates types/enums/ranges and resolves
+  Home/pin folder references by id first, then by unique path, so a file
+  travels across profiles; unresolvable refs are dropped and counted.
+- **Pinned band** (Save tree + Quick Save list): Home sits at `homePinIndex`
+  and is a pin like the others (never unpinnable); roots cannot be pinned;
+  ⌃/⌘+Alt+↑/↓ moves a pin one place; the Recent band shows the first 3
+  recents not already pinned.
+- **Enter family** (Save): Enter saves; with "Confirm with a second Return"
+  the first Enter only chooses the folder and the second saves. After a save
+  the main window auto-closes after `saveCloseDelay` (any key cancels).
 
 ## License
 
