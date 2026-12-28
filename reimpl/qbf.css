@@ -108,6 +108,29 @@ body.win { display: flex; flex-direction: column; height: 100vh; }
 .row-head { padding: 4px 8px; color: var(--muted); font-size: 11px; font-weight: 600; }
 .empty { padding: 12px; color: var(--muted); text-align: center; }
 
+.chips { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px 6px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--row-hover);
+  font-size: 11px;
+}
+.chip-x {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  padding: 0 2px;
+  font-size: 12px;
+  line-height: 1;
+}
+.chip-x:hover { color: var(--fg); }
+select.btn { padding-left: 6px; padding-right: 6px; }
+
 .status {
   display: flex;
   gap: 6px;

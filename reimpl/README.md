@@ -15,7 +15,7 @@ or shadowed.
 | Diff | Scope | State |
 |---|---|---|
 | D1 | Skeleton + core modules + background + **Quick Save** popup + unit tests | done |
-| D2 | Main window: **Save** + **Find** modes, shared undo, `#tag` chips | planned |
+| D2 | Main window: **Save** + **Find** modes, shared undo, `#tag` chips, toggle-qbf + context menu | done |
 | D3 | Main window: **Tabs** + **History** modes | planned |
 
 ## Loading (Firefox 142+)

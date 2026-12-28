@@ -109,5 +109,86 @@ browser.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       .catch((e) => sendResponse({ ok: false, error: String(e) }));
     return true;
   }
+  if (msg.type === "qbf:openWindow") {
+    toggleQBFWindow()
+      .then(() => sendResponse({ ok: true }))
+      .catch((e) => sendResponse({ ok: false, error: String(e) }));
+    return true;
+  }
   return undefined;
+});
+
+// ------------------------------------------------------------ QBF main window
+
+async function findQBFWindow() {
+  const href = browser.runtime.getURL("window.html");
+  try {
+    const wins = await browser.windows.getAll({ populate: true, windowTypes: ["popup"] });
+    for (const w of wins) {
+      for (const t of w.tabs || []) {
+        if ((t.url || "").startsWith(href)) return w.id;
+      }
+    }
+  } catch {
+    // fall through: no window found
+  }
+  return null;
+}
+
+async function createQBFWindow() {
+  let bounds = {};
+  try {
+    const stored = await browser.storage.local.get("qbfWindowBounds");
+    bounds = stored.qbfWindowBounds || {};
+  } catch {
+    bounds = {};
+  }
+  const opts = {
+    url: browser.runtime.getURL("window.html"),
+    type: "popup",
+    width: Math.max(460, Number(bounds.width) || 460),
+    height: Math.max(360, Number(bounds.height) || 720),
+  };
+  if (Number.isFinite(bounds.left)) opts.left = bounds.left;
+  if (Number.isFinite(bounds.top)) opts.top = bounds.top;
+  return browser.windows.create(opts);
+}
+
+async function toggleQBFWindow() {
+  const id = await findQBFWindow();
+  if (id == null) {
+    await createQBFWindow();
+    return;
+  }
+  try {
+    const w = await browser.windows.get(id);
+    if (w && w.focused) await browser.windows.remove(id);
+    else await browser.windows.update(id, { focused: true });
+  } catch {
+    await browser.windows.remove(id).catch(() => {});
+  }
+}
+
+browser.commands.onCommand.addListener((cmd) => {
+  if (cmd === "toggle-qbf") {
+    toggleQBFWindow().catch((e) => console.warn("qbf-reimpl:", e));
+  }
+});
+
+browser.runtime.onInstalled.addListener(() => {
+  try {
+    browser.menus.create({
+      id: "qbf-open-full",
+      title: "Open Quick Bookmark Filer",
+      contexts: ["action"],
+    });
+  } catch (e) {
+    console.warn("qbf-reimpl: menus.create failed", e);
+  }
+});
+
+browser.menus.onClicked.addListener((info) => {
+  if (info.menuItemId === "qbf-open-full") {
+    toggleQBFWindow().catch((e) => console.warn("qbf-reimpl:", e));
+  }
 });
