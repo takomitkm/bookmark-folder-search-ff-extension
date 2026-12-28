@@ -38,6 +38,24 @@ import {
   filterTabs,
   groupTabsByWindow,
 } from "../src/core/history.js";
+import {
+  SETTINGS_DEFAULTS,
+  validateSettings,
+  resolveFolderRef,
+  resolvePinRefs,
+  buildSettingsExport,
+  importSettings,
+  reorderPins,
+  effectiveHome,
+  pinnedRowIds,
+  pinStateFromOrder,
+  movePin,
+  recentBandIds,
+  effectiveQuickSaveCloseDelay,
+  hhmmToMinutes,
+  minutesToHhmm,
+  exportStamp,
+} from "../src/core/settings.js";
 
 const TREE = [
   {
@@ -595,4 +613,210 @@ Deno.test("history: rangeStart", () => {
   const now = 1_000_000_000_000;
   assert.equal(rangeStart(7, now), now - 7 * 24 * 60 * 60 * 1000);
   assert.equal(rangeStart(1, now), now - 24 * 60 * 60 * 1000);
+});
+
+// ---------------------------------------------------------------- settings
+
+const SETTINGS_FOLDERS = [
+  { id: "toolbar_____", path: "Bookmarks Toolbar" },
+  { id: "f1", path: "Bookmarks Toolbar > Web Tools" },
+  { id: "f2", path: "Bookmarks Toolbar > Web Tools > Downloaders" },
+  { id: "f3", path: "Bookmarks Toolbar > Reading" },
+];
+
+Deno.test("settings: validateSettings drops wrong types, unknown keys and out-of-range values", () => {
+  const v = validateSettings({
+    saveCloseDelay: 500,
+    qsCloseDelay: "fast",
+    qsEnterAutoSave: false,
+    uiCornerStyle: "bogus",
+    themeMode: "dark",
+    snapshotSchedule: "hourly",
+    snapshotTime: "25:00",
+    snapshotRetention: 99,
+    animationSpeed: 0,
+    unknownKey: 1,
+  });
+  assert.deepEqual(v, {
+    saveCloseDelay: 500,
+    qsEnterAutoSave: false,
+    themeMode: "dark",
+    snapshotRetention: 30,
+    animationSpeed: 0.05,
+  });
+  assert.deepEqual(validateSettings(null), {});
+  assert.deepEqual(validateSettings([1, 2]), {});
+  // defaults are valid input to themselves (round-trip)
+  assert.deepEqual(validateSettings(SETTINGS_DEFAULTS), SETTINGS_DEFAULTS);
+});
+
+Deno.test("settings: resolveFolderRef by id first, then unique path, never guess", () => {
+  // same profile: id wins and current path is returned
+  assert.deepEqual(resolveFolderRef({ id: "f2", path: "Old > Path" }, SETTINGS_FOLDERS), {
+    id: "f2",
+    path: "Bookmarks Toolbar > Web Tools > Downloaders",
+  });
+  // other profile: id is dead, path resolves
+  assert.deepEqual(resolveFolderRef({ id: "other-id", path: "Bookmarks Toolbar > Reading" }, SETTINGS_FOLDERS), {
+    id: "f3",
+    path: "Bookmarks Toolbar > Reading",
+  });
+  // missing path -> null; no path and dead id -> null
+  assert.equal(resolveFolderRef({ id: "dead", path: "Nowhere" }, SETTINGS_FOLDERS), null);
+  assert.equal(resolveFolderRef({ id: "dead", path: "" }, SETTINGS_FOLDERS), null);
+  assert.equal(resolveFolderRef(null, SETTINGS_FOLDERS), null);
+  // ambiguous path -> null (two folders share it)
+  const dup = SETTINGS_FOLDERS.concat([{ id: "f9", path: "Bookmarks Toolbar > Reading" }]);
+  assert.equal(resolveFolderRef({ id: "dead", path: "Bookmarks Toolbar > Reading" }, dup), null);
+});
+
+Deno.test("settings: resolvePinRefs drops missing and dedupes", () => {
+  const r = resolvePinRefs(
+    [
+      { id: "dead", path: "Bookmarks Toolbar > Web Tools" },
+      { id: "f1", path: "Bookmarks Toolbar > Web Tools" }, // same folder -> deduped
+      { id: "dead2", path: "Nowhere" },
+      { id: "f3", path: "Bookmarks Toolbar > Reading" },
+    ],
+    SETTINGS_FOLDERS,
+  );
+  assert.deepEqual(r.refs.map((x) => x.id), ["f1", "f3"]);
+  assert.equal(r.missing, 1);
+});
+
+Deno.test("settings: buildSettingsExport carries values, folder refs and stamp", () => {
+  const stored = {
+    saveCloseDelay: 250,
+    homeFolder: { id: "f2", path: "Bookmarks Toolbar > Web Tools > Downloaders" },
+    quickLinks: [{ id: "f3", path: "Bookmarks Toolbar > Reading" }, { id: "gone", path: "Gone" }],
+    homePinIndex: 1,
+  };
+  const now = new Date("2026-12-29T08:15:00Z");
+  const exp = buildSettingsExport(stored, SETTINGS_FOLDERS, now);
+  assert.equal(exp.saveCloseDelay, 250);
+  assert.equal(exp.qsCloseDelay, SETTINGS_DEFAULTS.qsCloseDelay);
+  assert.deepEqual(exp._homeFolder, { id: "f2", path: "Bookmarks Toolbar > Web Tools > Downloaders" });
+  assert.deepEqual(exp._quickLinks, [{ id: "f3", path: "Bookmarks Toolbar > Reading" }]);
+  assert.equal(exp._homePinIndex, 1);
+  assert.equal(exp._exportVersion, "1.0.0");
+  assert.equal(exp._exportDate, now.toISOString());
+  // export -> import round trip in a fresh profile (all ids minted anew)
+  const fresh = SETTINGS_FOLDERS.map((f, i) => ({ id: "new" + i, path: f.path }));
+  const imp = importSettings(JSON.parse(JSON.stringify(exp)), fresh);
+  assert.equal(imp.values.saveCloseDelay, 250);
+  assert.deepEqual(imp.home, { id: "new2", path: "Bookmarks Toolbar > Web Tools > Downloaders" });
+  assert.deepEqual(imp.pins, [{ id: "new3", path: "Bookmarks Toolbar > Reading" }]);
+  assert.equal(imp.pinsMissing, 0);
+  assert.equal(imp.homePinIndex, 1);
+});
+
+Deno.test("settings: importSettings counts unresolved pins and tolerates a legacy shape", () => {
+  const imp = importSettings(
+    {
+      saveCloseDelay: 100,
+      _homeFolder: { id: "dead", path: "No Such" },
+      _quickLinks: [{ id: "dead", path: "No Such" }, { id: "f1", path: "Bookmarks Toolbar > Web Tools" }],
+      _homePinIndex: 0,
+    },
+    SETTINGS_FOLDERS,
+  );
+  assert.equal(imp.home, null);
+  assert.equal(imp.pinsMissing, 1);
+  assert.deepEqual(imp.pins.map((p) => p.id), ["f1"]);
+  // no _quickLinks at all -> pins null (import leaves stored pins alone)
+  const imp2 = importSettings({ saveCloseDelay: 100 }, SETTINGS_FOLDERS);
+  assert.equal(imp2.pins, null);
+  assert.equal(imp2.home, null);
+});
+
+Deno.test("settings: reorderPins follows the given order and keeps unnamed refs after", () => {
+  const ql = [{ id: "a" }, { id: "b" }, { id: "c" }];
+  assert.deepEqual(reorderPins(ql, ["c", "a", "b"]).map((x) => x.id), ["c", "a", "b"]);
+  assert.deepEqual(reorderPins(ql, ["b"]).map((x) => x.id), ["b", "a", "c"]);
+  assert.deepEqual(reorderPins(ql, ["zzz", "c"]).map((x) => x.id), ["c", "a", "b"]);
+});
+
+Deno.test("settings: effectiveHome falls back to Bookmarks Toolbar, null when missing", () => {
+  assert.deepEqual(effectiveHome({ id: "f3" }, SETTINGS_FOLDERS), {
+    id: "f3",
+    path: "Bookmarks Toolbar > Reading",
+  });
+  // stale home (deleted folder) -> default root
+  assert.deepEqual(effectiveHome({ id: "gone", path: "Old" }, SETTINGS_FOLDERS), {
+    id: "toolbar_____",
+    path: "Bookmarks Toolbar",
+  });
+  // no home and no toolbar root -> null
+  assert.equal(effectiveHome(null, [{ id: "f1", path: "X" }]), null);
+});
+
+Deno.test("settings: pinnedRowIds puts Home at homePinIndex and skips dead ids", () => {
+  const ql = [{ id: "f1" }, { id: "f3" }, { id: "gone" }];
+  // default: Home first
+  assert.deepEqual(pinnedRowIds(ql, { id: "f2" }, SETTINGS_FOLDERS, 0), ["f2", "f1", "f3"]);
+  // Home moved to slot 2
+  assert.deepEqual(pinnedRowIds(ql, { id: "f2" }, SETTINGS_FOLDERS, 2), ["f1", "f3", "f2"]);
+  // Home also listed in quickLinks is not duplicated
+  assert.deepEqual(
+    pinnedRowIds([{ id: "f2" }, { id: "f1" }], { id: "f2" }, SETTINGS_FOLDERS, 0),
+    ["f2", "f1"],
+  );
+  // out-of-range index is clamped
+  assert.deepEqual(pinnedRowIds(ql, { id: "f2" }, SETTINGS_FOLDERS, 99), ["f1", "f3", "f2"]);
+  // no Home -> just the live quickLinks
+  assert.deepEqual(pinnedRowIds(ql, null, [{ id: "f1" }], 0), ["f1"]);
+});
+
+Deno.test("settings: movePin moves within the band and reports no-op at edges", () => {
+  const ql = [{ id: "f1" }, { id: "f3" }];
+  const home = { id: "f2" };
+  const st = movePin(ql, home, SETTINGS_FOLDERS, 0, "f1", 1);
+  assert.deepEqual(st.quickLinks.map((x) => x.id), ["f3", "f1"]);
+  assert.equal(st.homePinIndex, 0);
+  assert.deepEqual(pinnedRowIds(st.quickLinks, home, SETTINGS_FOLDERS, st.homePinIndex), ["f2", "f3", "f1"]);
+  // moving Home down
+  const st2 = movePin(ql, home, SETTINGS_FOLDERS, 0, "f2", 1);
+  assert.equal(st2.homePinIndex, 1);
+  assert.deepEqual(pinnedRowIds(st2.quickLinks, home, SETTINGS_FOLDERS, st2.homePinIndex), ["f1", "f2", "f3"]);
+  // edges: Home at the top cannot move up; f3 at the bottom cannot move down
+  assert.equal(movePin(ql, home, SETTINGS_FOLDERS, 0, "f2", -1), null);
+  assert.equal(movePin(ql, home, SETTINGS_FOLDERS, 0, "f3", 1), null);
+  assert.equal(movePin(ql, home, SETTINGS_FOLDERS, 0, "nope", 1), null);
+});
+
+Deno.test("settings: pinStateFromOrder round-trips a reorder with Home inside", () => {
+  const ql = [{ id: "f1" }, { id: "f3" }];
+  const home = { id: "f2" };
+  const st = pinStateFromOrder(["f3", "f2", "f1"], ql, home);
+  assert.equal(st.homePinIndex, 1);
+  assert.deepEqual(st.quickLinks.map((x) => x.id), ["f3", "f1"]);
+  assert.deepEqual(pinnedRowIds(st.quickLinks, home, SETTINGS_FOLDERS, st.homePinIndex), ["f3", "f2", "f1"]);
+});
+
+Deno.test("settings: recentBandIds skips pinned ids and caps at 3", () => {
+  const recent = [
+    { id: "f1" },
+    { id: "f3" },
+    { id: "gone" },
+    { id: "f2" },
+    { id: "f4" },
+  ];
+  const folders = SETTINGS_FOLDERS.concat([{ id: "f4", path: "Bookmarks Toolbar > Other" }]);
+  assert.deepEqual(recentBandIds(recent, ["f1"], folders), ["f3", "f2", "f4"]);
+  assert.deepEqual(recentBandIds(recent, [], folders), ["f1", "f3", "f2"]);
+});
+
+Deno.test("settings: close delay + time helpers", () => {
+  assert.equal(effectiveQuickSaveCloseDelay(0), 0);
+  assert.equal(effectiveQuickSaveCloseDelay(299), 0);
+  assert.equal(effectiveQuickSaveCloseDelay(300), 300);
+  assert.equal(effectiveQuickSaveCloseDelay(9999), 3000);
+  assert.equal(hhmmToMinutes("03:00"), 180);
+  assert.equal(hhmmToMinutes("23:59"), 1439);
+  assert.equal(hhmmToMinutes("bogus"), 0);
+  assert.equal(minutesToHhmm(180), "03:00");
+  assert.equal(minutesToHhmm(1439), "23:59");
+  assert.equal(minutesToHhmm(1440), "00:00");
+  assert.equal(exportStamp(new Date(2026, 11, 29, 15, 7)), "2026.12.29, 03.07PM");
+  assert.equal(exportStamp(new Date(2026, 0, 2, 0, 5)), "2026.01.02, 12.05AM");
 });
