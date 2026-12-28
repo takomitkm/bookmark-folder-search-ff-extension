@@ -19,6 +19,7 @@ or shadowed.
 | D3 | Main window: **Tabs** + **History** modes (window grouping, filters, day groups, close/undo) | done |
 | D4 | **Settings view** (live keys; JSON export/import with cross-profile path resolution), Home folder + **Pinned/Recent bands** with pin reorder + undo, "Confirm with a second Return", save auto-close | done |
 | D5 | **Snapshots/backup**: daily/weekly/monthly alarm + catch-up, Netscape HTML, retention pruning, optional auto-download, Snapshot now / Bookmarks Export | done |
+| D6 | **Batch save**: multi-tab (⌘/Space select + Shift-range) and "Also save to" multi-folder, one `multi_create` undo removes the whole batch | done |
 
 ## Loading (Firefox 142+)
 
@@ -92,6 +93,13 @@ deno test reimpl/tests/
   Settings can snapshot now, export the bookmark HTML, and bundle the
   settings JSON (base64 comment, write-only). No restore code — Firefox's
   own import consumes the file.
+- **Batch save**: in Tabs mode ⌘/Ctrl-click (or Space) ticks rows and Shift↓
+  extends the range; the Save button becomes "Save N tabs" and writes them
+  into the guessed folder as one `multi_create`. In Save mode ⌘-click marks
+  extra "Also save to" folders (the mark does not move the primary
+  selection); the path bar turns into one removable token per folder and the
+  page is written to all targets, duplicate-safe. A single Ctrl+Z removes the
+  whole batch.
 
 ## License
 

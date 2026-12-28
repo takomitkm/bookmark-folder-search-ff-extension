@@ -1,4 +1,4 @@
-# Phase 6：分批实现记录（D1–D5）
+# Phase 6：分批实现记录（D1–D6）
 
 > 实现目录：`reimpl/`（见 [reimpl/README.md](../reimpl/README.md)）。
 > 规格依据：`docs/phase5-implementation-spec.md` §8；D4/D5 依据 `docs/HANDOFF.md` §3。
@@ -44,10 +44,21 @@
 - **BiDi DOM 验证（`p6_d5_dom.py` + 闹钟周期探针）**：捕获形状（doctype/toolbar 属性/bundle 注释/ISO lastRun）、保留裁剪到正好 keep 份、设置按钮可用、Schedule 改动闹钟 period=1440、off 即清除。**又抓出两个真 bug**：(1) 裁剪时把本次新快照排除在候选外，导致总量比 keep 多 1——与 QBF「set 之后 get(null) 全量裁剪」语义不符，已改为不排除；(2) 窗口把 `qbf:snapshotNow` 的响应对象当字符串拼进状态条（"[object Object]"），改为读 `r.stamp`。
 - 测试：`deno test reimpl/tests/` → **47 passed / 0 failed**；lint 干净；冒烟安装成功。
 
+## D6 — 批量保存（多标签 / 多文件夹）+ multi_create Undo（commit `3aea56a`）
+
+- `core/save.js`（纯，+5 测试）：`decideMultiSave`（按 (url,folder) 去重、已含该 URL 的目标跳过不二次复制、`titleForUrl` 支持每 URL 独立标题）+ `applyMultiSave`（**逐个** create，单个目标失败不 reject 整批；`multi_create` 撤销记录只含真正落库的书签，失败项带 error 字段供诊断）。`core/undo.js` 反向执行 `multi_create`（逐个 remove）。
+- 主窗口：
+  - **Tabs 模式多选**：⌘/Ctrl-click（或 Space）勾选行，Shift↓ 扩选区间，提示行显示已选数；Save 按钮变「Save N tabs」；`saveSelectedTabs` 写入猜测文件夹（Save 模式先 ⌘ 选中，否则 recent/usage→home），**一条 multi_create 撤销删整批**；状态条报文件夹与跳过数。
+  - **Save 模式「Also save to」**：⌘-click 文件夹行标记额外目标（**标记不移动主选**——DOM 验证抓出的真 bug，已修），路径条变每夹一个可 × 删除的 token；`doSave` 走 `decideMultiSave/applyMultiSave` 把一页写入 主夹+额外夹（重复安全），一条撤销删全部副本。
+- **验证**：`deno test` 52 passed；lint 干净；`p6_d6_dom.py` BiDi DOM 全 PASS——
+  - tabs 批存：选 2 → 存 2（两个 example.com 标签落库）→ Ctrl+Z 后 0；
+  - also-save：标签「Save to 3 folders」、主选仍是 Alpha（`selName:Alpha`）、token 含 Beta/Gamma、存 1/1/1、撤销后 0/0/0。
+- **实现决策**：`saveSelectedTabs` 在写入前先 `loadIndex()`（页面打开后的树可能已变，猜测不能指向已删文件夹——报 "parentGuid must be valid" 的根因）；猜测落空时读一次 storage 再兜底，仍无则提示「Choose a folder in Save mode first」。
+
 ## 已知限制与延后
 
 - ~~UI 未在真机做点击级自动化验证~~：D4 已用 BiDi 驱动扩展自身页面（`browsingContext.create` 空标签 + `navigate` 到 `moz-extension://`）覆盖设置/带/pin/两段 Enter；QBF **原扩展**的 UI 点击级走查仍缺（其窗口只能由用户手势打开）。
-- 延后项（HANDOFF §3）：~~D5 快照备份~~（done）、D6 批量保存、D7 Tabs 打磨、D8 推荐增强、D9 全 UI 点击级自检页。
+- 延后项（HANDOFF §3）：~~D5 快照备份~~（done）、~~D6 批量保存~~（done）、D7 Tabs 打磨、D8 推荐增强、D9 全 UI 点击级自检页。
 - `prompt()` 用于 Find 重命名（简单实现，后续可换内联输入）。
 - Enter 打开书签用 `tabs.create`（新标签），未照搬 QBF「当前标签打开并关窗」；文档已在规格再说明。
 - 设置键建模范围 = **活键**（`saveCloseDelay`/`qsCloseDelay`/`qsEnterAutoSave`/外观 5 键/动画 2 键/快照 6 键）+ Home/pin 存储键；QBF 11.8 死键与 45 个 EXPORT_ONLY 色键未实现（导出文件不含它们——跨 QBF↔reimpl 互导时 QBF 会按 defaults 补齐）。
@@ -55,7 +66,7 @@
 ## 复现
 
 ```bash
-deno test reimpl/tests/          # 47 passed
+deno test reimpl/tests/          # 52 passed
 deno lint reimpl/src/            # clean
 # 打包并在 Firefox 162 临时安装（本地脚本，不入库）：
 #   .tmp/scripts/p6_smoke_reimpl.py → webExtension.install OK
@@ -64,4 +75,5 @@ deno lint reimpl/src/            # clean
 #   .tmp/scripts/p6_d4_dom2.py   导入按 path/pin 移动+Undo → PASS
 #   .tmp/scripts/p6_d4_dom3.py   quicksave 带序/两段 Enter → PASS
 #   .tmp/scripts/p6_d5_dom.py    快照捕获/保留/设置按钮 → PASS
+#   .tmp/scripts/p6_d6_dom.py    多标签/多文件夹批存+Undo → PASS
 ```

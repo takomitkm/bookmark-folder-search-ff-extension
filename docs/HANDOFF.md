@@ -6,12 +6,12 @@
 ## 1. 当前状态（接手前已核实）
 
 - 仓库：https://github.com/takomitkm/qbf-reimpl （public，Apache-2.0，`main`）
-- 本地工作树：`S:\apps\llm\agentwork\qbf-reimpl`，**干净**，远端 `main` = **`cef52cb`**。
+- 本地工作树：`S:\apps\llm\agentwork\qbf-reimpl`，**干净**，远端 `main` = **`3aea56a`**。
 - 已完成并推送：
   - 任务书 `docs/TASK.md`（用户原文）
   - Phase 1–5 报告：`docs/phase1…phase5-*.md`
-  - Phase 6 实现：D1–D3（`04d9366` / `7bd7833` / `9c96268`）、HANDOFF 包（`0d9e86d`）、D4（`751fdc2` + `9538523`）、**D5 快照/备份**（`cef52cb`），实现记录 `docs/phase6-implementation-notes.md`
-- 验证状态：`deno test reimpl/tests/` → **47 passed / 0 failed**；`deno lint reimpl/src/` 干净；Firefox 162 BiDi 冒烟安装 OK。**D4/D5 均已做 BiDi DOM 级验证**（`browsingContext.create` 空标签 + `navigate` 可达 `moz-extension://`；`.tmp/scripts/p6_d4_dom*.py`、`p6_d5_dom.py` 全 PASS）。QBF 原扩展 UI 仍未点击级走查（§5.1）。
+  - Phase 6 实现：D1–D3（`04d9366` / `7bd7833` / `9c96268`）、HANDOFF 包（`0d9e86d`）、D4（`751fdc2` + `9538523`）、D5 快照（`cef52cb` + docs）、**D6 批量保存**（`3aea56a`），实现记录 `docs/phase6-implementation-notes.md`
+- 验证状态：`deno test reimpl/tests/` → **52 passed / 0 failed**；`deno lint reimpl/src/` 干净；Firefox 162 BiDi 冒烟安装 OK。**D4/D5/D6 均已做 BiDi DOM 级验证**（`browsingContext.create` 空标签 + `navigate` 可达 `moz-extension://`；`.tmp/scripts/p6_d4_dom*.py`、`p6_d5_dom.py`、`p6_d6_dom.py` 全 PASS）。QBF 原扩展 UI 仍未点击级走查（§5.1）。
 - 样本：QBF **v11.8.1**，SHA-256 `d7aaedfd00324af60b275b6084853be1746b6156f27d8a1242756ffca0cd50ed`（AMO file 5465498）；下载/校验见 `samples/README.md`。原 XPI 与解压树在 `.tmp/dl-qbf-11.8.1/`、`.tmp/x-qbf-11.8.1/`（**不入库**；上游 MIT，只引用不复刻）。
 - 用户口径（本任务线）：「自动继续后续任务，有问题再停下来」+「做一步推一步」（每个定义好的 diff 单独 commit + `env -u GITHUB_TOKEN git push`；GITHUB_TOKEN env 会 403）。
 
@@ -19,9 +19,9 @@
 
 - **MV3**（`background.scripts` + `type:module`；Firefox 不支持 MV3 `service_worker`）、Firefox ≥142、零第三方运行时依赖。
 - 入口：toolbar action → `quicksave.html`（Quick Save）；`toggle-qbf`（Ctrl+Shift+F）与工具栏右键菜单 → 单实例 `window.html`（Save/Find/Tabs/History/Settings 五视图）。
-- 纯逻辑模块（Deno 可测）：`src/core/{util,paths,search,save,undo,store,history,settings}.js`；打分/排序/推荐规则/Undo 语义的规格在 `docs/phase5-implementation-spec.md` §2；设置/带/pin 规格在 `docs/phase6-implementation-notes.md` D4 段。
-- 存储键：`recentFolders, folderUsageCounts, homeFolder, homePinIndex, quickLinks, qbfWindowBounds, lastSave(session)` + 活设置键（`saveCloseDelay, qsCloseDelay, qsEnterAutoSave, uiCornerStyle, showBorders, showModeEmojis, showButtonTooltips, themeMode, animationsDisabled, animationSpeed, snapshotSchedule, snapshotTime, snapshotRetention, snapshotBundleSettings, snapshotAutoDownload, snapshotLastRun`）。
-- 撤销动作 kinds：`create/rename/move/move_rename/delete/delete_batch/close_tab` + D4 新增 `pins_reorder`（带 `quickLinks`+`homePinIndex` 快照）、`home_change`（带 `prevHome`）、`settings_reset`（带 `prev` 全量键快照）。
+- 纯逻辑模块（Deno 可测）：`src/core/{util,paths,search,save,undo,store,history,settings,snapshot}.js`；打分/排序/推荐规则/Undo 语义的规格在 `docs/phase5-implementation-spec.md` §2；设置/带/pin 规格在 `docs/phase6-implementation-notes.md` D4 段，快照/批存在 D5/D6 段。
+- 存储键：`recentFolders, folderUsageCounts, homeFolder, homePinIndex, quickLinks, qbfWindowBounds, lastSave(session)` + 活设置键（`saveCloseDelay, qsCloseDelay, qsEnterAutoSave, uiCornerStyle, showBorders, showModeEmojis, showButtonTooltips, themeMode, animationsDisabled, animationSpeed, snapshotSchedule, snapshotTime, snapshotRetention, snapshotBundleSettings, snapshotAutoDownload, snapshotLastRun`）+ D5 快照 `qbfSnapshot_<戳>.html`（可选 `qbfSnapshotSettings_<戳>.json`）。
+- 撤销动作 kinds：`create/rename/move/move_rename/delete/delete_batch/close_tab` + D4 新增 `pins_reorder`（带 `quickLinks`+`homePinIndex` 快照）、`home_change`（带 `prevHome`）、`settings_reset`（带 `prev` 全量键快照）+ D6 新增 `multi_create`（带 `shots:[{bookmarkId,url,folderId}]`，逐个 remove）。
 
 ## 3. 延后项清单（按建议实施顺序，= 后续 diff）
 
@@ -36,21 +36,14 @@
   - `qsCloseDelay` <300ms = 不延时（QBF `closeDelay()` 语义）；主窗口自动关窗任意按键取消（简化版 QBF `makeAutoClose`——只做了 key-cancel，未做指针移动取消）。
 
 ### ~~D5 快照/备份~~（✅ 完成，`cef52cb`）
+- 交付：`core/snapshot.js`（节奏闸 daily 23h / weekly 167h / monthly 671h、`nextAlarmTime`、`retentionClamp` 1–30、Netscape HTML、bundle base64 注释、`pruneKeys`）+ background 闹钟（install/startup 布防 + 页面加载兜底 + onAlarm 捕获 + 启动补跑）+ `captureSnapshotNow(force)`（存储 `qbfSnapshot_<戳>.html` + 可选 settings json + `snapshotLastRun`；auto-download 走 optional `downloads` 权限、无 DOM 时静默留存储；set 后全量 `get(null)` 裁剪）+ Settings「Snapshot now」「Bookmarks Export…」+ Schedule/Time 改动即重布闹钟。**无恢复导入代码**（与 QBF 一致，HTML 交给 Firefox 原生导入）。
+- 证据：phase3 §8 全流程；`background.js:1584-1611`（rearm/catchUp）、`1628-1768`（capture/retention/下载兜底 `anchorDownload 52-56`）、`1650-1689`（HTML 格式）。
+- 验证：Deno 单测 47 项全绿；BiDi DOM 验证捕获形状/保留裁剪/设置按钮/闹钟周期（daily→1440、off→清除）全 PASS；抓出并修复两个真 bug（裁剪漏算本次快照致总量多 1、`qbf:snapshotNow` 响应对象误当字符串拼状态条）。
 
-- 交付：`core/snapshot.js`（节奏闸/nextAlarmTime/retentionClamp/Netscape HTML/bundle 注释/pruneKeys）+ background 闹钟（install/startup 布防 + 页面加载兜底 + onAlarm 捕获 + 启动补跑）+ `captureSnapshotNow(force)`（存储 `qbfSnapshot_<戳>.html`（可选 settings json）+ auto-download（optional `downloads` 权限，anchor 兜底）+ 保留裁剪）+ Settings「Snapshot now」「Bookmarks Export…」+ Schedule/Time 改动即重布闹钟。**无恢复导入代码**（与 QBF 一致，HTML 交给 Firefox 原生导入）。
-- 验证：Deno 单测 47 项全绿；BiDi DOM 验证捕获形状/保留裁剪/设置按钮/闹钟周期（daily→1440、off→清除）全 PASS；抓出并修复两个真 bug（裁剪漏算本次快照、`qbf:snapshotNow` 响应对象误当字符串）。
-- 实现决策：裁剪按 QBF 语义在 set 后全量 `get(null)` 计数（本次快照参与候选）；`downloads` 权限走 `optional_permissions`，background 无法 anchor 兜底（无 DOM），失败静默留存储副本（用户可从 Settings 再导出）。
-
-### D5 快照/备份（bookmarks → Netscape HTML）
-- 做什么：`alarms` 每日 `qbf-snapshot`（可选 schedule off/daily/weekly/monthly + 时间），错过启动补跑；生成**Netscape Bookmark HTML**；存储或（可选 `downloads` 权限）下载；保留 N 份（默认 3，clamp 1–30）。Settings 里加「Snapshot now / Export bookmarks / Export settings」按钮。
-- 证据：phase3 §8 全流程；`background.js:1584-1611`（rearm/catchUp）、`1628-1768`（capture/retention/下载兜底 `anchorDownload 52-56`）、`1650-1689`（HTML 格式）。注意：QBF **无恢复导入代码**（文件交给 Firefox 原生导入）。
-- 坑：`downloads` 用 `optional_permissions`，先 `permissions.contains` 再 `request`，拒绝时 `<a download>` 兜底（QBF 就这么干，E1/E9 未实测）。快照写 `storage.local` 有配额风险——大库建议直接走下载路线，存储只留元数据（设计决策，标注清楚）。
-- 验收：开/关调度、每日一次节流（<23h 跳过）、保留裁剪、下载文件名 `QBF Exports/<date>/…`；纯逻辑（时间节流/保留排序）加 Deno 单测。
-
-### D6 批量保存（多标签 / 多文件夹）+ 批量 Undo
-- 做什么：Tabs 模式多选（Space/⌘-click/Shift↓），≥2 个进入命名步骤，`bookmarks.create` ×N，一条 `multi_create` undo（逐个 remove）；Find/Save 的「Also save to」（⌘⏎/⌘-click 目标文件夹，路径条变多 token 可×删除）。
-- 证据：phase3 §5.4 多选来源（`tabs.onHighlighted` → `tabsHighlightChanged`，`background.js:501-531`）、quicksave `doSaveTabs 3853-3938`、`multi_create` undo（`popup.js:12007,15557,15718,15848,16765`；undo 逐个 remove `15246-15250` 一带）；多目标 `popup.js:15796-15895`、token 条 `10683-10912`。
-- 验收：已含该 URL 的目标跳过；部分失败有 banner；undo 复原为「全删这批」。
+### ~~D6 批量保存~~（✅ 完成，`3aea56a`）
+- 交付：`decideMultiSave`（按 (url,folder) 去重、已含 URL 的目标跳过、`titleForUrl` 每标题）+ `applyMultiSave`（逐个 create，单目标失败不 reject 整批；一条 `multi_create` undo 只记落库项，失败项带 error 字段）+ undo 反向逐个 remove。Tabs 模式 ⌘-click/Space 多选、Shift↓ 扩选、Save 变「Save N tabs」写入猜测夹；Save 模式 ⌘-click 文件夹行标「Also save to」（**标记不动主选**），路径条变多 token 可×删除，一页写 主+额外 夹。**批存前 `loadIndex()`**（树可能已变，猜测不能指向已删夹）。
+- 证据：phase3 §5.4 多选来源（`tabs.onHighlighted` → `tabsHighlightChanged`，`background.js:501-531`）、quicksave `doSaveTabs 3853-3938`、`multi_create` undo（`popup.js:12007,15257-15277`）；多目标 `popup.js:15796-15895`、token 条 `10683-10912`。
+- 验证：Deno 单测 52 项全绿；`p6_d6_dom.py` BiDi DOM PASS（tabs 选2→存2→撤销0；also-save 标签/主选保 Alpha/token/存1-1-1/撤销0-0-0）；DOM 抓出「⌘-mark 会移动主选」真 bug 并修。
 
 ### D7 Tabs 打磨：tab 组标题、窗口折叠、窗口自定义名
 - 做什么：`tabGroups.query({})` 给组行加标题/颜色；折叠状态用 `sessions.setWindowValue(wid,"qbfTabsFolded")`（随窗口关闭自动消失，且与 Quick Save 的 Tabs 面板共享）；`windowCustomNames` 设置。
@@ -100,8 +93,8 @@
 
 ```bash
 cd S:\apps\llm\agentwork\qbf-reimpl
-git log --oneline -3        # 应为 cef52cb 开头；若 GitHub 更新过先 git pull
+git log --oneline -3        # 应为 3aea56a 开头；若 GitHub 更新过先 git pull
 git status --porcelain      # 应为空
-deno test reimpl/tests/     # 47 passed
+deno test reimpl/tests/     # 52 passed
 deno lint reimpl/src/       # clean
 ```
