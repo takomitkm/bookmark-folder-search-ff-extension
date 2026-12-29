@@ -1,12 +1,12 @@
 # HANDOFF — 延后项交接（2026-12-29，D9 完成后更新）
 
 > 给下一个会话的开工包：当前状态、延后项清单（含 QBF 行为证据与验收标准）、本机验证环境与脚本配方、已知坑。
-> 本文随仓库推送；工作现场（脚本/XPI/实验数据）在本地 `S:\apps\llm\agentwork\qbf-reimpl\.tmp\`（gitignored，机器更换需按 §4 重建）。
+> 本文随仓库推送；工作现场（脚本/XPI/实验数据）在本地 `S:\apps\llm\agentwork\bookmark-folder-search-ff-extension\.tmp\`（gitignored，机器更换需按 §4 重建）。
 
 ## 1. 当前状态（接手前已核实）
 
 - 仓库：https://github.com/takomitkm/bookmark-folder-search-ff-extension （public，Apache-2.0，`main`；旧名 `qbf-reimpl` 由 GitHub 重定向）
-- 本地工作树：`S:\apps\llm\agentwork\qbf-reimpl`，**干净**，远端 `main` = **`5bfb950`**（+ 本 docs 提交）。
+- 本地工作树：`S:\apps\llm\agentwork\bookmark-folder-search-ff-extension`，**干净**，远端 `main` = **`5bfb950`**（+ 本 docs 提交）。
 - 已完成并推送：
   - 任务书 `docs/TASK.md`（用户原文）
   - Phase 1–5 报告：`docs/phase1…phase5-*.md`
@@ -97,7 +97,7 @@
 ## 7. 快速自检（新会话开工第一条）
 
 ```bash
-cd S:\apps\llm\agentwork\qbf-reimpl
+cd S:\apps\llm\agentwork\bookmark-folder-search-ff-extension
 git log --oneline -3        # 应为 5bfb950 之后的 docs 提交；若 GitHub 更新过先 git pull
 git status --porcelain      # 应为空
 deno test reimpl/tests/     # 60 passed
