@@ -1,4 +1,4 @@
-# Phase 6：分批实现记录（D1–D6）
+# Phase 6：分批实现记录（D1–D7）
 
 > 实现目录：`reimpl/`（见 [reimpl/README.md](../reimpl/README.md)）。
 > 规格依据：`docs/phase5-implementation-spec.md` §8；D4/D5 依据 `docs/HANDOFF.md` §3。
@@ -55,10 +55,19 @@
   - also-save：标签「Save to 3 folders」、主选仍是 Alpha（`selName:Alpha`）、token 含 Beta/Gamma、存 1/1/1、撤销后 0/0/0。
 - **实现决策**：`saveSelectedTabs` 在写入前先 `loadIndex()`（页面打开后的树可能已变，猜测不能指向已删文件夹——报 "parentGuid must be valid" 的根因）；猜测落空时读一次 storage 再兜底，仍无则提示「Choose a folder in Save mode first」。
 
+## D7 — Tabs 打磨（commit `8d8c4c7`）
+
+- `core/history.js`（纯，+3 测试）：`groupTabsByWindow(tabs, {customNames, currentWindowId})` — 自定义名优先于 "Window N"、当前窗口置顶、单窗口标 "Window" + `solo`（不画头，= QBF「one group is its rows alone」）；`pruneWindowNames`（按存活窗口 id 清理——Firefox 的窗口 id 每会话重发，导入的陈旧名不能改名今天的窗口）；`decorateTabGroups`（按 `groupId` join `tabGroups.query()` 的 `{id,title,color}` 到行）。
+- `window.js`：`loadTabs` 读 tabGroups（API 守卫：无权限时命名空间 undefined）、`windowCustomNames`（清理后回写）、当前窗口 id、每窗折叠态 `sessions.getWindowValue(wid, "qbfTabsFolded")`（会话期，随窗口关闭消失）；查询态全展开（QBF V-07，「a match nobody can see is not a match」）；点窗头折叠/展开该窗（⌥-click 全部）、双击重命名（存 `storage.local`）；分组行 "▣ 组名 " + 彩色点。
+- `manifest.json`：加 `tabGroups` 权限（MV3 实测：干净探针装 `browser.tabGroups.query` 可用、无权限则 undefined 命名空间——所以 QBF 的「探测命名空间」路线在 MV3 同样需要权限；读取仍全 API 守卫）。
+- **BiDi DOM 验证（`p6_d7_dom.py`）**：双窗口双头、组行 "▣ Research" + 色点、折叠缩行且 **reload 后仍在**（sessions 值）、重命名 → "Work" 头 + `windowCustomNames` 落库。全 PASS。调试记录：首轮 tabGroups undefined 是**陈旧临时装残留**（同 profile 上一轮旧 zip 的 addon 未被新 install 覆盖）——重开 Firefox 干净装后即正常；`decorateTabGroups` 需要 group 对象带 `id` 字段（首版只存 `{title,color}` 导致 join 失败）。
+- 剩余：QBF 的折叠态与 Quick Save Tabs 面板**共享**（同一 sessions 键）；reimpl 目前只有主窗口读写该键，quicksave 未接入（若要 1:1 需在 quicksave QT 面板同键同逻辑）。
+- 测试：`deno test reimpl/tests/` → **55 passed / 0 failed**；lint 干净。
+
 ## 已知限制与延后
 
 - ~~UI 未在真机做点击级自动化验证~~：D4 已用 BiDi 驱动扩展自身页面（`browsingContext.create` 空标签 + `navigate` 到 `moz-extension://`）覆盖设置/带/pin/两段 Enter；QBF **原扩展**的 UI 点击级走查仍缺（其窗口只能由用户手势打开）。
-- 延后项（HANDOFF §3）：~~D5 快照备份~~（done）、~~D6 批量保存~~（done）、D7 Tabs 打磨、D8 推荐增强、D9 全 UI 点击级自检页。
+- 延后项（HANDOFF §3）：~~D5 快照备份~~（done）、~~D6 批量保存~~（done）、~~D7 Tabs 打磨~~（done）、D8 推荐增强、D9 全 UI 点击级自检页。
 - `prompt()` 用于 Find 重命名（简单实现，后续可换内联输入）。
 - Enter 打开书签用 `tabs.create`（新标签），未照搬 QBF「当前标签打开并关窗」；文档已在规格再说明。
 - 设置键建模范围 = **活键**（`saveCloseDelay`/`qsCloseDelay`/`qsEnterAutoSave`/外观 5 键/动画 2 键/快照 6 键）+ Home/pin 存储键；QBF 11.8 死键与 45 个 EXPORT_ONLY 色键未实现（导出文件不含它们——跨 QBF↔reimpl 互导时 QBF 会按 defaults 补齐）。

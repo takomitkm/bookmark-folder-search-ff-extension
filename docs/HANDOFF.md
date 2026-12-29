@@ -6,12 +6,12 @@
 ## 1. 当前状态（接手前已核实）
 
 - 仓库：https://github.com/takomitkm/qbf-reimpl （public，Apache-2.0，`main`）
-- 本地工作树：`S:\apps\llm\agentwork\qbf-reimpl`，**干净**，远端 `main` = **`3aea56a`**。
+- 本地工作树：`S:\apps\llm\agentwork\qbf-reimpl`，**干净**，远端 `main` = **`8d8c4c7`**。
 - 已完成并推送：
   - 任务书 `docs/TASK.md`（用户原文）
   - Phase 1–5 报告：`docs/phase1…phase5-*.md`
-  - Phase 6 实现：D1–D3（`04d9366` / `7bd7833` / `9c96268`）、HANDOFF 包（`0d9e86d`）、D4（`751fdc2` + `9538523`）、D5 快照（`cef52cb` + docs）、**D6 批量保存**（`3aea56a`），实现记录 `docs/phase6-implementation-notes.md`
-- 验证状态：`deno test reimpl/tests/` → **52 passed / 0 failed**；`deno lint reimpl/src/` 干净；Firefox 162 BiDi 冒烟安装 OK。**D4/D5/D6 均已做 BiDi DOM 级验证**（`browsingContext.create` 空标签 + `navigate` 可达 `moz-extension://`；`.tmp/scripts/p6_d4_dom*.py`、`p6_d5_dom.py`、`p6_d6_dom.py` 全 PASS）。QBF 原扩展 UI 仍未点击级走查（§5.1）。
+  - Phase 6 实现：D1–D3（`04d9366` / `7bd7833` / `9c96268`）、HANDOFF 包（`0d9e86d`）、D4（`751fdc2` + `9538523`）、D5 快照（`cef52cb` + docs）、D6 批量保存（`3aea56a` + docs）、**D7 Tabs 打磨**（`8d8c4c7`），实现记录 `docs/phase6-implementation-notes.md`
+- 验证状态：`deno test reimpl/tests/` → **55 passed / 0 failed**；`deno lint reimpl/src/` 干净；Firefox 162 BiDi 冒烟安装 OK。**D4/D5/D6/D7 均已做 BiDi DOM 级验证**（`browsingContext.create` 空标签 + `navigate` 可达 `moz-extension://`；`.tmp/scripts/p6_d4_dom*.py`、`p6_d5_dom.py`、`p6_d6_dom.py`、`p6_d7_dom.py` 全 PASS）。QBF 原扩展 UI 仍未点击级走查（§5.1）。
 - 样本：QBF **v11.8.1**，SHA-256 `d7aaedfd00324af60b275b6084853be1746b6156f27d8a1242756ffca0cd50ed`（AMO file 5465498）；下载/校验见 `samples/README.md`。原 XPI 与解压树在 `.tmp/dl-qbf-11.8.1/`、`.tmp/x-qbf-11.8.1/`（**不入库**；上游 MIT，只引用不复刻）。
 - 用户口径（本任务线）：「自动继续后续任务，有问题再停下来」+「做一步推一步」（每个定义好的 diff 单独 commit + `env -u GITHUB_TOKEN git push`；GITHUB_TOKEN env 会 403）。
 
@@ -45,10 +45,11 @@
 - 证据：phase3 §5.4 多选来源（`tabs.onHighlighted` → `tabsHighlightChanged`，`background.js:501-531`）、quicksave `doSaveTabs 3853-3938`、`multi_create` undo（`popup.js:12007,15257-15277`）；多目标 `popup.js:15796-15895`、token 条 `10683-10912`。
 - 验证：Deno 单测 52 项全绿；`p6_d6_dom.py` BiDi DOM PASS（tabs 选2→存2→撤销0；also-save 标签/主选保 Alpha/token/存1-1-1/撤销0-0-0）；DOM 抓出「⌘-mark 会移动主选」真 bug 并修。
 
-### D7 Tabs 打磨：tab 组标题、窗口折叠、窗口自定义名
-- 做什么：`tabGroups.query({})` 给组行加标题/颜色；折叠状态用 `sessions.setWindowValue(wid,"qbfTabsFolded")`（随窗口关闭自动消失，且与 Quick Save 的 Tabs 面板共享）；`windowCustomNames` 设置。
-- 证据：phase3 §5.4、§11；`popup.js:14635-14660`（readTabFolds/loadTabGroups）、quicksave `3268-3287`；E6 已实测 `tabGroups.query` 可用（空数组）。
-- 验收：有真实分组/多窗口时显示正确；折叠记忆在窗口存续期内保持。
+### ~~D7 Tabs 打磨~~（✅ 完成，`8d8c4c7`）
+- 交付：`history.js` 的 `groupTabsByWindow` 增 `{customNames, currentWindowId}`（自定义名优先、当前窗口置顶、单窗口 "Window"+solo 不画头）+ `pruneWindowNames`（按存活窗口 id 清理）+ `decorateTabGroups`（按 `groupId` join 组标题/颜色）。`window.js`：`loadTabs` 读 tabGroups（API 守卫）、`windowCustomNames`（清理后回写）、当前窗口 id、每窗折叠态 `sessions.getWindowValue(wid, "qbfTabsFolded")`；查询态全展开（QBF V-07）；点头折叠/展开该窗（⌥-click 全部）、双击重命名（存 storage.local）；分组行 "▣ 组名 " + 彩色点（CSS 覆盖 Firefox 全组色）。manifest 加 `tabGroups` 权限（MV3 已验证：干净探针装 `browser.tabGroups.query` 可用；无权限则命名空间 undefined，故读取全 API 守卫）。
+- 证据：phase3 §5.4、§11；`popup.js:14635-14660`（readTabFolds/loadTabGroups）、`quicksave.js:3268-3287`（solo/header 规则）；E6 已实测 `tabGroups.query` 可用。
+- 验证：Deno 单测 55 全绿；`p6_d7_dom.py` BiDi DOM PASS（两头、组行 "▣ Research" + 色点、折叠缩行且 reload 后仍在、重命名 → "Work" 标签 + windowCustomNames 落库）。
+- 注：QBF 的折叠态与 Quick Save Tabs 面板**共享**；reimpl 目前只在主窗口 Tabs 用该键（quicksave 未接入，见下"剩余"）。
 
 ### D8 推荐增强（可选，最后做）
 - 做什么：在 D1 简单规则上叠加 QBF 式信号（不学习版）：URL 域名 ↔ 文件夹内书签域名重合、标题词干 ↔ 文件夹名重合；若做「学习」才需要 `folderWords` + 页面正文（`scripting.executeScript`/`tabs.executeScript` 读 innerText，E5 已实测可用）。**建议做到无页面正文为止**，页面正文读取需说明权限必要性（host `*://*/*` 已是 QBF 同款，但我们应尽量最小化）。
@@ -93,8 +94,8 @@
 
 ```bash
 cd S:\apps\llm\agentwork\qbf-reimpl
-git log --oneline -3        # 应为 3aea56a 开头；若 GitHub 更新过先 git pull
+git log --oneline -3        # 应为 8d8c4c7 开头；若 GitHub 更新过先 git pull
 git status --porcelain      # 应为空
-deno test reimpl/tests/     # 52 passed
+deno test reimpl/tests/     # 55 passed
 deno lint reimpl/src/       # clean
 ```

@@ -20,6 +20,7 @@ or shadowed.
 | D4 | **Settings view** (live keys; JSON export/import with cross-profile path resolution), Home folder + **Pinned/Recent bands** with pin reorder + undo, "Confirm with a second Return", save auto-close | done |
 | D5 | **Snapshots/backup**: daily/weekly/monthly alarm + catch-up, Netscape HTML, retention pruning, optional auto-download, Snapshot now / Bookmarks Export | done |
 | D6 | **Batch save**: multi-tab (⌘/Space select + Shift-range) and "Also save to" multi-folder, one `multi_create` undo removes the whole batch | done |
+| D7 | **Tabs polish**: foldable window headers (session-persisted), custom window names (storage, stale-pruned), tab-group title + color dot | done |
 
 ## Loading (Firefox 142+)
 
@@ -100,6 +101,12 @@ deno test reimpl/tests/
   selection); the path bar turns into one removable token per folder and the
   page is written to all targets, duplicate-safe. A single Ctrl+Z removes the
   whole batch.
+- **Tabs polish**: tabs group under foldable window headers (the current
+  window leads; a lone window draws no header); a header click folds just
+  that window and ⌥-click folds all, persisted per window in the session
+  store (it vanishes when the window closes); double-click renames a window
+  (names persist in `storage.local` and stale ids are pruned). Tabs in a
+  Firefox tab group show the group title and a colored dot.
 
 ## License
 
