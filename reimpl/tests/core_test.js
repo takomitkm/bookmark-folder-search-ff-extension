@@ -59,6 +59,13 @@ import {
   exportStamp,
 } from "../src/core/settings.js";
 import {
+  siteOf,
+  pageWords,
+  folderContentStats,
+  rankFoldersForPage,
+  guessFolderEnhanced,
+} from "../src/core/recommend.js";
+import {
   SNAPSHOT_ALARM_NAME,
   SNAPSHOT_HTML_PREFIX,
   isCaptureDue,
@@ -1148,4 +1155,92 @@ Deno.test("tabs: decorateTabGroups joins group title/color onto rows", () => {
   assert.equal(tabs[0].group, undefined);
   // untitled group -> "Group"
   assert.deepEqual(decorateTabGroups([{ id: 1, groupId: 7 }], [{ id: 7 }])[0].group, { title: "Group", color: "" });
+});
+
+// ---------------------------------------------------------------- recommend (D8)
+
+Deno.test("recommend: siteOf strips www and lowercases", () => {
+  assert.equal(siteOf("https://WWW.Example.com/docs/x"), "example.com");
+  assert.equal(siteOf("https://curl.se/docs/manual.html"), "curl.se");
+  assert.equal(siteOf("not a url"), "");
+});
+
+Deno.test("recommend: pageWords splits, stops, singulars", () => {
+  const w = pageWords("Curl — the command line tool", "https://curl.se/docs/manual.html");
+  assert.ok(w.has("curl"));
+  assert.ok(w.has("command"));
+  assert.ok(w.has("tool"));
+  assert.equal(w.has("the"), false); // stopword removed
+  assert.ok(w.has("manual"));
+  assert.ok(w.has("tool"));
+  const w2 = pageWords("Hooks guide", "https://react.dev/hooks");
+  assert.ok(w2.has("hook")); // singular stem of hooks
+});
+
+Deno.test("recommend: folderContentStats + rankFoldersForPage domain signal", () => {
+  const nodes = [
+    { id: "root", parentId: null, title: "", type: "folder" },
+    { id: "f1", parentId: "root", title: "Dev Tools", type: "folder" },
+    { id: "b1", parentId: "f1", title: "curl a", url: "https://curl.se/a", type: "bookmark" },
+    { id: "b2", parentId: "f1", title: "curl b", url: "https://curl.se/b", type: "bookmark" },
+    { id: "f2", parentId: "root", title: "News", type: "folder" },
+    { id: "b3", parentId: "f2", title: "某报", url: "https://news.example/1", type: "bookmark" },
+  ];
+  const stats = folderContentStats(nodes);
+  const ranked = rankFoldersForPage({
+    pageUrl: "https://curl.se/docs/manual",
+    title: "curl manual",
+    stats,
+  });
+  assert.ok(ranked.length >= 1);
+  assert.equal(ranked[0].folderId, "f1");
+  assert.equal(ranked[0].domain, 1); // 2/2 hosts match
+  assert.ok(ranked[0].score > 0);
+  // empty folder / foreign folders score 0 on domain but maybe name words
+  const ranked2 = rankFoldersForPage({
+    pageUrl: "https://zzz.invalid/x",
+    title: "Dev Tools overview", // matches folder f1's name words
+    stats,
+  });
+  assert.equal(ranked2[0].folderId, "f1");
+  assert.ok(ranked2[0].name > 0 && ranked2[0].domain === 0);
+});
+
+Deno.test("recommend: frecency multiplies but cannot beat a clear content lead", () => {
+  const nodes = [
+    { id: "root", parentId: null, title: "", type: "folder" },
+    { id: "a", parentId: "root", title: "Alpha", type: "folder" },
+    { id: "bk1", parentId: "a", title: "x", url: "https://s.example/1", type: "bookmark" },
+    { id: "b", parentId: "root", title: "Beta", type: "folder" },
+    { id: "bk2", parentId: "b", title: "y", url: "https://other.example/1", type: "bookmark" },
+  ];
+  const stats = folderContentStats(nodes);
+  const usage = { b: 1000, a: 0 }; // b heavily used
+  const r = rankFoldersForPage({ pageUrl: "https://s.example/p", title: "s", stats, usage });
+  assert.equal(r[0].folderId, "a"); // domain 1.0 × modest frecency beats 0.75-only b
+});
+
+Deno.test("recommend: guessFolderEnhanced precedence + switch-off path", () => {
+  assert.deepEqual(
+    guessFolderEnhanced({ existingParentId: "e1", contentRanked: [{ folderId: "c1", score: 9 }] }),
+    { folderId: "e1", source: "existing" },
+  );
+  assert.deepEqual(
+    guessFolderEnhanced({ existingParentId: null, contentRanked: [{ folderId: "c1", score: 0.8 }], fallbackId: "f" }),
+    { folderId: "c1", source: "content" },
+  );
+  // below minScore falls back
+  assert.deepEqual(
+    guessFolderEnhanced({ existingParentId: null, contentRanked: [{ folderId: "c1", score: 0.1 }], fallbackId: "f" }),
+    { folderId: "f", source: "fallback" },
+  );
+  // enhanced off (caller passes []) → fallback, honest source
+  assert.deepEqual(
+    guessFolderEnhanced({ existingParentId: null, contentRanked: [], fallbackId: "f" }),
+    { folderId: "f", source: "fallback" },
+  );
+  assert.deepEqual(
+    guessFolderEnhanced({ existingParentId: null, contentRanked: [], fallbackId: null }),
+    { folderId: null, source: "none" },
+  );
 });

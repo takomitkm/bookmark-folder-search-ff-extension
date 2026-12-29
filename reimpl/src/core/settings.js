@@ -13,6 +13,7 @@ export const SETTINGS_DEFAULTS = {
   saveCloseDelay: 400, // ms after a save before the main window closes (0-3000)
   qsCloseDelay: 0, // ms after a save before Quick Save closes (0-3000; <300 = off)
   qsEnterAutoSave: true, // false = "Confirm with a second Return"
+  suggestEnhanced: true, // content-signal folder guess (D8; off = D1 rule only)
   // Appearance
   uiCornerStyle: "rounded", // capsule | hybrid | rounded
   showBorders: false,

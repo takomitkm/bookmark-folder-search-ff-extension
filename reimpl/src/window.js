@@ -39,6 +39,11 @@ import {
   buildNetscapeHtml,
   bookmarksExportName,
 } from "./core/snapshot.js";
+import {
+  folderContentStats,
+  rankFoldersForPage,
+  guessFolderEnhanced,
+} from "./core/recommend.js";
 
 const $ = (id) => document.getElementById(id);
 const el = {
@@ -160,10 +165,15 @@ async function loadStorage() {
 
 async function loadContext() {
   try {
-    // active tab in a normal browser window; prefer the most recently accessed
+    // active tab in a normal browser window; prefer the most recently accessed.
+    // Never treat the extension's own pages as the file target (when this
+    // window is opened as a plain tab rather than a popup, it would otherwise
+    // win the lastAccessed sort and poison the guess).
+    const selfOrigin = new URL(browser.runtime.getURL("")).origin;
     const active = await browser.tabs.query({ active: true, windowType: "normal" });
-    active.sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0));
-    state.tab = active[0] || null;
+    const usable = active.filter((t) => !(t.url || "").startsWith(selfOrigin + "/"));
+    usable.sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0));
+    state.tab = usable[0] || null;
   } catch {
     state.tab = null;
   }
@@ -1619,6 +1629,10 @@ const SETTINGS_GROUPS = [
         caption: "The first Return chooses the folder, the second saves",
         get: () => !state.settings.qsEnterAutoSave,
         set: (v) => { state.settings.qsEnterAutoSave = !v; saveSetting("qsEnterAutoSave", !v); } },
+      { control: "switch", label: "Smart folder guess",
+        caption: "Rank folders by the page's site and title words",
+        get: () => state.settings.suggestEnhanced,
+        set: (v) => { state.settings.suggestEnhanced = v; saveSetting("suggestEnhanced", v); } },
     ],
   },
   {
@@ -2063,13 +2077,7 @@ function setMode(mode) {
   el.search.value = "";
   state.findQuery = "";
   if (mode === "save") {
-    const pref = state.selectedFolderId || pickGuessFolder({
-      folders: state.folders,
-      existingBookmark: state.existing[0] || null,
-      recentFolders: state.recent,
-      usageCounts: state.usage,
-      homeFolder: state.home,
-    });
+    const pref = state.selectedFolderId || guessFolderForPage().folderId;
     state.selectedFolderId = pref;
     const i = state.list.findIndex((f) => f.id === pref);
     if (i >= 0) state.sel = i;
@@ -2343,20 +2351,56 @@ function bind() {
   globalThis.addEventListener("move", saveBounds);
 }
 
-async function init() {
-  configureSelects(state.mode);
-  await loadIndex();
-  await loadStorage();
-  await loadContext();
-  state.selectedFolderId = pickGuessFolder({
+/**
+ * The default-folder rule for the page being saved (window). When
+ * `suggestEnhanced` is on, content signals (site concentration + name-word
+ * overlap from the tree, D8) sit between the existing-bookmark parent and the
+ * D1 fallback chain; when off this is exactly the D1 rule.
+ */
+function guessFolderForPage() {
+  const url = (state.tab && state.tab.url) || "";
+  const fallback = pickGuessFolder({
     folders: state.folders,
     existingBookmark: state.existing[0] || null,
     recentFolders: state.recent,
     usageCounts: state.usage,
     homeFolder: state.home,
   });
+  if (!state.settings.suggestEnhanced || !isSaveableUrl(url)) {
+    return { folderId: fallback, source: fallback ? "fallback" : "none" };
+  }
+  const stats = folderContentStats(state.nodes);
+  const ranked = rankFoldersForPage({
+    pageUrl: url,
+    title: (state.tab && state.tab.title) || el.title.value || "",
+    stats,
+    usage: state.usage,
+  });
+  return guessFolderEnhanced({
+    existingParentId: (state.existing[0] && state.existing[0].parentId) || null,
+    contentRanked: ranked,
+    fallbackId: fallback,
+  });
+}
+
+async function init() {
+  configureSelects(state.mode);
+  await loadIndex();
+  await loadStorage();
+  await loadContext();
+  state.selectedFolderId = guessFolderForPage().folderId;
   bind();
   render();
+  // land the cursor on the guessed folder so Enter/Save uses it (setMode does
+  // the same; without this the highlight stays on row 0 and selectedFolder()
+  // would ignore the guess)
+  if (state.selectedFolderId) {
+    const i = state.list.findIndex((f) => f && f.id === state.selectedFolderId);
+    if (i >= 0) {
+      state.sel = i;
+      render();
+    }
+  }
   await updateUndoButton();
   el.search.focus();
 }
