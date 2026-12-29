@@ -5,7 +5,7 @@
 
 ## 1. 当前状态（接手前已核实）
 
-- 仓库：https://github.com/takomitkm/qbf-reimpl （public，Apache-2.0，`main`）
+- 仓库：https://github.com/takomitkm/bookmark-folder-search-ff-extension （public，Apache-2.0，`main`；旧名 `qbf-reimpl` 由 GitHub 重定向）
 - 本地工作树：`S:\apps\llm\agentwork\qbf-reimpl`，**干净**，远端 `main` = **`5bfb950`**（+ 本 docs 提交）。
 - 已完成并推送：
   - 任务书 `docs/TASK.md`（用户原文）
