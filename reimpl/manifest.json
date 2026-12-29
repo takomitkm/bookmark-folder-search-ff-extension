@@ -24,6 +24,7 @@
     "sessions",
     "menus",
     "alarms",
+    "tabGroups",
     "activeTab"
   ],
   "optional_permissions": ["downloads"],

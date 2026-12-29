@@ -37,6 +37,8 @@ import {
   filterHistory,
   filterTabs,
   groupTabsByWindow,
+  pruneWindowNames,
+  decorateTabGroups,
 } from "../src/core/history.js";
 import {
   SETTINGS_DEFAULTS,
@@ -1096,4 +1098,54 @@ Deno.test("save: applyMultiSave all-failed undo is null", async () => {
   assert.equal(res.created.length, 0);
   assert.equal(res.failed.length, 1);
   assert.equal(res.undo, null);
+});
+
+// ---------------------------------------------------------------- tabs polish (D7)
+
+Deno.test("tabs: groupTabsByWindow labels + solo + current-window-first", () => {
+  const tabs = [
+    { id: 1, windowId: 10, index: 1 },
+    { id: 2, windowId: 10, index: 0 },
+    { id: 3, windowId: 20, index: 0 },
+  ];
+  // custom name wins; second window keeps its ordinal
+  const g = groupTabsByWindow(tabs, { customNames: { "10": "Work" } });
+  assert.equal(g[0].label, "Work");
+  assert.equal(g[1].label, "Window 2");
+  assert.equal(g[0].solo, false);
+  assert.deepEqual(g[0].tabs.map((t) => t.id), [2, 1]);
+  // current window moves to front
+  const g2 = groupTabsByWindow(tabs, { currentWindowId: 20 });
+  assert.equal(g2[0].windowId, 20);
+  assert.equal(g2[0].label, "Window 1");
+  // single window -> "Window" (no ordinal) and solo=true (no header)
+  const g3 = groupTabsByWindow([{ id: 1, windowId: 7, index: 0 }], {});
+  assert.equal(g3[0].label, "Window");
+  assert.equal(g3[0].solo, true);
+});
+
+Deno.test("tabs: pruneWindowNames drops dead window ids", () => {
+  assert.deepEqual(pruneWindowNames({ "1": "A", "2": "B" }, [1, 2]), { "1": "A", "2": "B" });
+  const out = pruneWindowNames({ "1": "A", "9": "stale" }, [1, 2]);
+  assert.deepEqual(out, { "1": "A" });
+  // unchanged set returns the same reference (no needless write)
+  const same = { "1": "A" };
+  assert.equal(pruneWindowNames(same, [1, 2]), same);
+});
+
+Deno.test("tabs: decorateTabGroups joins group title/color onto rows", () => {
+  const tabs = [
+    { id: 1, groupId: 5 },
+    { id: 2, groupId: -1 },
+    { id: 3, groupId: 99 },
+  ];
+  const groups = [{ id: 5, title: "Research", color: "blue" }];
+  const out = decorateTabGroups(tabs, groups);
+  assert.deepEqual(out[0].group, { title: "Research", color: "blue" });
+  assert.equal(out[1].group, undefined); // ungrouped
+  assert.equal(out[2].group, undefined); // group id not present
+  // input untouched
+  assert.equal(tabs[0].group, undefined);
+  // untitled group -> "Group"
+  assert.deepEqual(decorateTabGroups([{ id: 1, groupId: 7 }], [{ id: 7 }])[0].group, { title: "Group", color: "" });
 });

@@ -19,6 +19,8 @@ import {
   filterHistory,
   filterTabs,
   groupTabsByWindow,
+  pruneWindowNames,
+  decorateTabGroups,
 } from "./core/history.js";
 import {
   SETTINGS_DEFAULTS,
@@ -99,6 +101,10 @@ const state = {
   tabsGroups: [],
   tabRows: [],
   tabSelection: new Set(), // multi-select for batch save (Tabs mode)
+  tabFolds: {}, // { [windowId]: true } folded windows (sessions window value)
+  windowNames: {}, // custom window names { [id]: string } (storage.local)
+  tabGroupsById: new Map(), // tabGroups.query({}) → id -> {title,color}
+  currentWindowId: null,
   bookmarkedUrls: new Set(),
   histAll: [],
   histRows: [],
@@ -774,12 +780,53 @@ function domainOf(url) {
 
 function applyTabsFilter() {
   const q = el.search.value.trim();
-  const filtered = filterTabs(state.tabsAll, q);
-  state.tabsGroups = groupTabsByWindow(filtered);
-  state.tabRows = state.tabsGroups.flatMap((g) => g.tabs);
+  const filtered = decorateTabGroups(filterTabs(state.tabsAll, q), [...state.tabGroupsById.values()]);
+  const groups = groupTabsByWindow(filtered, {
+    customNames: state.windowNames,
+    currentWindowId: state.currentWindowId,
+  });
+  // folded windows hide their rows; tabRows indexes only the visible rows
+  const shown = [];
+  for (const g of groups) {
+    g.open = q ? true : !state.tabFolds[g.windowId]; // a query opens everything (QBF V-07)
+    if (g.open) shown.push(...g.tabs);
+  }
+  state.tabsGroups = groups;
+  state.tabRows = shown;
   if (state.sel >= state.tabRows.length) state.sel = 0;
   render();
 }
+
+/** Toggle one window's fold (or all windows with `all`), persisting to sessions. */
+function setWindowFold(wid, folded, all = false) {
+  const targets = all ? state.tabsGroups.map((g) => g.windowId) : [wid];
+  for (const t of targets) {
+    state.tabFolds[t] = folded;
+    try {
+      if (folded) browser.sessions.setWindowValue(t, TAB_FOLD_KEY, true).catch(() => {});
+      else browser.sessions.removeWindowValue(t, TAB_FOLD_KEY).catch(() => {});
+    } catch {
+      // sessions unavailable: fold is session-lifetime only, keep it in memory
+    }
+  }
+  applyTabsFilter();
+}
+
+/** Rename a window (double-click its Tabs header); blank clears the name. */
+function renameWindow(wid) {
+  const cur = state.windowNames[String(wid)] || "";
+  const next = prompt("Window name", cur);
+  if (next == null) return;
+  const name = String(next).trim();
+  if (name) state.windowNames[String(wid)] = name;
+  else delete state.windowNames[String(wid)];
+  browser.storage.local.set({ windowCustomNames: state.windowNames }).catch(() => {});
+  applyTabsFilter();
+}
+
+// QBF's per-window tab-fold marker lives in the session store (it vanishes
+// when the window closes) and is shared with Quick Save's Tabs pane.
+const TAB_FOLD_KEY = "qbfTabsFolded";
 
 async function loadTabs() {
   let tabs = [];
@@ -793,6 +840,46 @@ async function loadTabs() {
   state.bookmarkedUrls = new Set(
     state.nodes.filter((n) => n.type === "bookmark" && n.url).map((n) => n.url),
   );
+  // current window (its tabs lead the list, as QBF orders the active window first)
+  if (state.currentWindowId == null) {
+    try {
+      const w = await browser.windows.getCurrent();
+      state.currentWindowId = w && w.id;
+    } catch {
+      state.currentWindowId = null;
+    }
+  }
+  // tab-group titles/colors (Firefox ≥102; empty map when unsupported/none)
+  try {
+    const gs = await browser.tabGroups.query({});
+    state.tabGroupsById = new Map(
+      (gs || []).map((g) => [g.id, { id: g.id, title: g.title || "Group", color: g.color || "" }]),
+    );
+  } catch {
+    state.tabGroupsById = new Map();
+  }
+  // custom window names + prune ids whose window is gone this session
+  try {
+    const st = await browser.storage.local.get("windowCustomNames");
+    const live = new Set(state.tabsAll.map((t) => t.windowId));
+    state.windowNames = pruneWindowNames(st.windowCustomNames || {}, [...live]);
+    if (st.windowCustomNames && Object.keys(state.windowNames).length !== Object.keys(st.windowCustomNames).length) {
+      browser.storage.local.set({ windowCustomNames: state.windowNames }).catch(() => {});
+    }
+  } catch {
+    // windowNames stay as loaded (possibly empty)
+  }
+  // per-window fold state (session value; absent = open)
+  const order = [...new Set(state.tabsAll.map((t) => t.windowId))];
+  state.tabFolds = {};
+  for (const wid of order) {
+    try {
+      const v = await browser.sessions.getWindowValue(wid, TAB_FOLD_KEY);
+      if (v) state.tabFolds[wid] = true;
+    } catch {
+      // sessions unavailable: everything open
+    }
+  }
   applyTabsFilter();
 }
 
@@ -906,11 +993,20 @@ function renderTabs() {
     ? n + " tab" + (n === 1 ? "" : "s") + " selected — Enter saves them"
     : "Space selects; Enter switches";
   frag.appendChild(hint);
+  const multi = groups.some((g) => g.windowId !== groups[0].windowId) && groups.length > 1;
   for (const g of groups) {
-    const h = document.createElement("div");
-    h.className = "row-head";
-    h.textContent = g.label + " — " + g.tabs.length + " tab" + (g.tabs.length === 1 ? "" : "s");
-    frag.appendChild(h);
+    // a single window draws no header (a fold with no header could not reopen)
+    if (multi) {
+      const folded = !g.open;
+      const h = document.createElement("div");
+      h.className = "row-head tab-window-header" + (folded ? "" : " expanded");
+      h.dataset.windowId = String(g.windowId);
+      h.dataset.foldable = "1";
+      h.textContent = (folded ? "▸ " : "▾ ") + g.label + " — " + g.tabs.length + " tab" + (g.tabs.length === 1 ? "" : "s");
+      h.title = "Click folds/unfolds; ⌥-click all windows";
+      frag.appendChild(h);
+    }
+    if (!g.open) continue;
     for (const t of g.tabs) {
       const idx = flat++;
       const row = document.createElement("div");
@@ -924,7 +1020,13 @@ function renderTabs() {
       const name = document.createElement("span");
       name.className = "row-name";
       const mark = state.bookmarkedUrls.has(t.url || "") ? "✓ " : "";
-      name.textContent = (picked ? "☑ " : "") + mark + (t.title || t.url || "(untitled)");
+      const groupMark = t.group ? "▣ " + t.group.title + " " : "";
+      name.textContent = (picked ? "☑ " : "") + mark + groupMark + (t.title || t.url || "(untitled)");
+      if (t.group && t.group.color) {
+        const dot = document.createElement("span");
+        dot.className = "group-dot group-" + t.group.color;
+        name.insertBefore(dot, name.firstChild);
+      }
       const meta = document.createElement("span");
       meta.className = "row-meta";
       meta.textContent = domainOf(t.url);
@@ -2047,6 +2149,12 @@ function bind() {
   });
 
   el.list.addEventListener("click", (e) => {
+    const wh = e.target.closest(".tab-window-header");
+    if (wh) {
+      const wid = Number(wh.dataset.windowId);
+      setWindowFold(wid, !state.tabFolds[wid], e.altKey);
+      return;
+    }
     const hdr = e.target.closest(".band-header");
     if (hdr) {
       const band = hdr.dataset.band;
@@ -2087,6 +2195,11 @@ function bind() {
     render();
   });
   el.list.addEventListener("dblclick", (e) => {
+    const wh = e.target.closest(".tab-window-header");
+    if (wh) {
+      renameWindow(Number(wh.dataset.windowId));
+      return;
+    }
     const row = e.target.closest(".row");
     if (!row) return;
     state.sel = Number(row.dataset.idx);

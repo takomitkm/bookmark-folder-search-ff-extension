@@ -114,6 +114,29 @@ body.win { display: flex; flex-direction: column; height: 100vh; }
 .row.band-row.armed { box-shadow: inset 0 0 0 1px var(--accent); }
 .row.band-row[data-home] .row-name { font-weight: 600; }
 
+/* Tabs-mode window headers (foldable) + tab-group markers */
+.tab-window-header { cursor: pointer; user-select: none; }
+.tab-window-header:hover { background: var(--row-hover); }
+.group-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-right: 4px;
+  background: var(--muted);
+}
+.group-dot.group-blue { background: #0060df; }
+.group-dot.group-green { background: #2ac3a2; }
+.group-dot.group-grey { background: #8f8f9d; }
+.group-dot.group-cyan { background: #00ddff; }
+.group-dot.group-orange { background: #ff9400; }
+.group-dot.group-red { background: #ff6b92; }
+.group-dot.group-purple { background: #8b2aa5; }
+.group-dot.group-yellow { background: #ffe900; }
+.group-dot.group-pink { background: #ff6bde; }
+.group-dot.group-violet { background: #946f51; }
+.group-dot.group-turquoise { background: #00c7b8; }
+
 /* Save row context menu */
 .ctx-menu {
   position: fixed;

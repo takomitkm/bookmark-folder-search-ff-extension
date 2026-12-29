@@ -78,8 +78,19 @@ export function filterTabs(tabs, query) {
   return tabs.filter((t) => tokensMatch(query, t.title || "", t.url || ""));
 }
 
-/** Order tabs by window (first appearance order) then by tab index. */
-export function groupTabsByWindow(tabs) {
+/**
+ * Order tabs by window (current window first, then first-appearance order),
+ * tabs sorted by index. Returns one entry per window:
+ *   { windowId, label, tabs, solo }
+ * label follows QBF's windowLabel: a custom name when set, else "Window N"
+ * (or just "Window" when there is a single window). `solo` marks the
+ * one-window case (QBF draws no header then — a fold with no header could not
+ * be reopened).
+ *
+ * opts: { customNames?: {[wid]: string}, currentWindowId?: number }
+ */
+export function groupTabsByWindow(tabs, opts = {}) {
+  const customNames = opts.customNames || {};
   const order = [];
   const map = new Map();
   for (const t of tabs || []) {
@@ -89,12 +100,58 @@ export function groupTabsByWindow(tabs) {
     }
     map.get(t.windowId).push(t);
   }
+  // current window first (QBF: activeWinId moved to front)
+  if (opts.currentWindowId != null) {
+    const ai = order.indexOf(opts.currentWindowId);
+    if (ai > 0) {
+      order.splice(ai, 1);
+      order.unshift(opts.currentWindowId);
+    }
+  }
   for (const wid of order) {
     map.get(wid).sort((a, b) => (a.index || 0) - (b.index || 0));
   }
+  const total = order.length;
   return order.map((wid, i) => ({
     windowId: wid,
-    label: "Window " + (i + 1),
+    label: customNames[String(wid)] || (total > 1 ? "Window " + (i + 1) : "Window"),
     tabs: map.get(wid),
+    solo: total <= 1,
   }));
 }
+
+/**
+ * Drop windowCustomNames entries whose window ids are no longer live
+ * (Firefox hands out window ids per session, so imported/stale ids must not
+ * rename today's windows). Returns a new object; unchanged when nothing stale.
+ *
+ * names: {[id]: string}; liveWindowIds: number[]
+ */
+export function pruneWindowNames(names, liveWindowIds) {
+  const live = new Set((liveWindowIds || []).map((x) => String(x)));
+  const out = {};
+  let changed = false;
+  for (const [k, v] of Object.entries(names || {})) {
+    if (live.has(k)) out[k] = v;
+    else changed = true;
+  }
+  return changed ? out : names;
+}
+
+/**
+ * Attach tab-group titles/colors to tab rows for display. Pure join:
+ * groups: [{id, title, color}]; tabs: [{groupId}] -> each tab gains
+ * .group = {title, color} when its groupId matches a named group.
+ * Returns a new array (the input is untouched).
+ */
+export function decorateTabGroups(tabs, groups) {
+  const byId = new Map();
+  for (const g of groups || []) {
+    if (g && g.id != null) byId.set(g.id, { title: g.title || "Group", color: g.color || "" });
+  }
+  return (tabs || []).map((t) => {
+    const g = t && t.groupId != null && t.groupId !== -1 ? byId.get(t.groupId) : null;
+    return g ? { ...t, group: g } : t;
+  });
+}
+
