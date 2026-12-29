@@ -1,4 +1,4 @@
-# Phase 6：分批实现记录（D1–D7）
+# Phase 6：分批实现记录（D1–D9）
 
 > 实现目录：`reimpl/`（见 [reimpl/README.md](../reimpl/README.md)）。
 > 规格依据：`docs/phase5-implementation-spec.md` §8；D4/D5 依据 `docs/HANDOFF.md` §3。
@@ -64,10 +64,28 @@
 - 剩余：QBF 的折叠态与 Quick Save Tabs 面板**共享**（同一 sessions 键）；reimpl 目前只有主窗口读写该键，quicksave 未接入（若要 1:1 需在 quicksave QT 面板同键同逻辑）。
 - 测试：`deno test reimpl/tests/` → **55 passed / 0 failed**；lint 干净。
 
+## D8 — 智能文件夹猜测（内容信号，opt-out）（commit `5bfb950`）
+
+- `src/core/recommend.js`（纯，+5 测试）：**新设计，非 QBF 原算法**（QBF 六信号需 `folderWords` 学习库 + 页面正文读取，见 phase3 §6；这里只取两条两者都不需要的信号，叠在 D1 简单规则上）：
+  - `siteOf`（去 `www.` 小写 host）、`pageWords`（标题+URL 路径分词，去停用词/单字，轻词尾去 `s`）、`folderContentStats`（一遍扫 `flattenTree` 节点：每文件夹直属书签的 host 列表 + 自身与祖先名的词集，O(nodes)）、`rankFoldersForPage`（`score = 1.0*domain + 0.75*name`，乘搜索同款 `frecencyBoost`——工作区常量，非 QBF 权重）、`guessFolderEnhanced`（existing → content（≥minScore 0.25）→ fallback → none，带 `source` 供界面说明选择原因）。
+- `window.js`：`guessFolderForPage()` 在 `init`/`setMode` 调用；`suggestEnhanced` 开关（Settings > Saving，默认 on）关时 `contentRanked=[]`，回落 D1 规则。**范围=仅主窗口**——Quick Save 的后台 `qbf:getIndex` 文件夹缓存不带逐书签 URL，给弹窗做内容信号要么发全量站点要么每次开弹窗 `getTree`，与 TASK.md §4「无持久索引 / 最小化」冲突；Quick Save 保留 D1 规则（源码注释已记此取舍）。
+- **BiDi DOM 验证（`p6_d8_dom.py`）**：夹 "Curl" 放 2 条 curl.se、"News" 放别站，活动标签 `curl.se/docs/manual.html` → Save 模式预选 Curl（`selId==curl`、路径条含 "Curl"）；`suggestEnhanced=false` 后同页不再选 Curl。全 PASS。**DOM 抓出两个真 bug**：(1) `loadContext` 取"最后访问标签"时页面自己的扩展标签胜出（不可书签）→ 过滤掉同来源标签；(2) `init` 设了 `selectedFolderId` 却没落 `state.sel`，光标不在猜测夹上、Enter/Save 忽略猜测 → 首次渲染后把光标移到猜测行。
+- 测试：`deno test reimpl/tests/` → **60 passed / 0 failed**；lint 干净。
+
+## D9 — reimpl 自身全 UI 点击级自检（BiDi DOM）
+
+- HANDOFF §D9 清单的四条表面，一支脚本串起来（`p6_d9_dom.py`），每条**先播种再（重）加载页面**，避免跨步的陈旧内存索引/存储污染：
+  1. Quick Save：默认列表选 D9 夹 → `Shift+Enter` 保存（保持开窗）→ `bookmarks.search({url})` 复核落库且父夹正确 → `Ctrl+Z` 撤销归零，状态条 "Undone"；
+  2. Find：搜 "FindMe" 命中行 → `⌘⌫` 删除（search 归 0）→ `Ctrl+Z` 还原（回 1）→ `F2` 重命名（`bookmarks.search({url})` 的 title 变 "Renamed Zeta"）；
+  3. Tabs：Enter 切到该行标签（`tabs.query` 该 URL `active:true`）→ `Close tab` 按钮关闭（0）→ `undoBtn` 重开（回 1），确认批存未误建书签（`bms:0`）；
+  4. History：访问 HIST_URL 后关标签 → History 模式列出该行 → Enter 重开（before+1）。
+- 结果：`checks: {quicksave,find,tabs,history} 全 true`，`RESULT: PASS`。**环境坑（两处，均脚本侧修，非产品 bug）**：(a) Quick Save 的默认带 = Home 夹 + 前 3 Recent，播种时 `homeFolder:null` 只会列出工具栏根、目标夹不在默认列表 → 播种把 `homeFolder` 设为 D9 夹；(b) 后台标签的 `setTimeout` 被 Firefox 节流，Find 的 100ms 防抖不触发 → 每步操作前把该标签 `tabs.update({active:true})` 置前。
+- 至此 HANDOFF §3 延后项 D4–D9 全部完成。QBF **原扩展**的 UI 点击级走查仍缺（其窗口只能由真实用户手势打开，§5.1）。
+
 ## 已知限制与延后
 
-- ~~UI 未在真机做点击级自动化验证~~：D4 已用 BiDi 驱动扩展自身页面（`browsingContext.create` 空标签 + `navigate` 到 `moz-extension://`）覆盖设置/带/pin/两段 Enter；QBF **原扩展**的 UI 点击级走查仍缺（其窗口只能由用户手势打开）。
-- 延后项（HANDOFF §3）：~~D5 快照备份~~（done）、~~D6 批量保存~~（done）、~~D7 Tabs 打磨~~（done）、D8 推荐增强、D9 全 UI 点击级自检页。
+- ~~UI 未在真机做点击级自动化验证~~：D4 起全部 diff 都做了 BiDi DOM 驱动验证（扩展自身页面可达：`browsingContext.create` 空标签 + `navigate` 到 `moz-extension://`）；D9 把 Quick Save/Find/Tabs/History 四表面合成一支自检脚本（`p6_d9_dom.py`）串跑 PASS。QBF **原扩展**的 UI 点击级走查仍缺（其窗口只能由用户手势打开）。
+- 延后项（HANDOFF §3）：~~D5 快照备份~~（done）、~~D6 批量保存~~（done）、~~D7 Tabs 打磨~~（done）、~~D8 推荐增强~~（done，`5bfb950`；范围=仅主窗口，理由见 D8 段）、~~D9 全 UI 点击级自检~~（done）。
 - `prompt()` 用于 Find 重命名（简单实现，后续可换内联输入）。
 - Enter 打开书签用 `tabs.create`（新标签），未照搬 QBF「当前标签打开并关窗」；文档已在规格再说明。
 - 设置键建模范围 = **活键**（`saveCloseDelay`/`qsCloseDelay`/`qsEnterAutoSave`/外观 5 键/动画 2 键/快照 6 键）+ Home/pin 存储键；QBF 11.8 死键与 45 个 EXPORT_ONLY 色键未实现（导出文件不含它们——跨 QBF↔reimpl 互导时 QBF 会按 defaults 补齐）。
@@ -75,7 +93,7 @@
 ## 复现
 
 ```bash
-deno test reimpl/tests/          # 52 passed
+deno test reimpl/tests/          # 60 passed
 deno lint reimpl/src/            # clean
 # 打包并在 Firefox 162 临时安装（本地脚本，不入库）：
 #   .tmp/scripts/p6_smoke_reimpl.py → webExtension.install OK
@@ -85,4 +103,7 @@ deno lint reimpl/src/            # clean
 #   .tmp/scripts/p6_d4_dom3.py   quicksave 带序/两段 Enter → PASS
 #   .tmp/scripts/p6_d5_dom.py    快照捕获/保留/设置按钮 → PASS
 #   .tmp/scripts/p6_d6_dom.py    多标签/多文件夹批存+Undo → PASS
+#   .tmp/scripts/p6_d7_dom.py    窗口头折叠/组色点/重命名 → PASS
+#   .tmp/scripts/p6_d8_dom.py    内容猜测选夹/开关回落 → PASS
+#   .tmp/scripts/p6_d9_dom.py    QS+Find+Tabs+History 自检链 → PASS
 ```

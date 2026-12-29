@@ -21,6 +21,8 @@ or shadowed.
 | D5 | **Snapshots/backup**: daily/weekly/monthly alarm + catch-up, Netscape HTML, retention pruning, optional auto-download, Snapshot now / Bookmarks Export | done |
 | D6 | **Batch save**: multi-tab (⌘/Space select + Shift-range) and "Also save to" multi-folder, one `multi_create` undo removes the whole batch | done |
 | D7 | **Tabs polish**: foldable window headers (session-persisted), custom window names (storage, stale-pruned), tab-group title + color dot | done |
+| D8 | **Smart folder guess**: content signals (site overlap + name words) over the D1 rule, explainable source, one settings switch | done |
+| D9 | **UI click-level self-check**: Quick Save / Find / Tabs / History driven end-to-end over WebDriver BiDi | done |
 
 ## Loading (Firefox 142+)
 
@@ -48,6 +50,7 @@ src/core/store.js                   recent folders, usage counts, guess rule (pu
 src/core/history.js                 tabs/history helpers: filters, day groups (pure)
 src/core/settings.js                settings validation/import-export, pin bands, Home (pure)
 src/core/snapshot.js                snapshot cadence/retention/Netscape HTML (pure)
+src/core/recommend.js               content-signal folder ranking for the guess (pure)
 tests/core_test.js                  Deno unit tests for src/core/*
 qbf.css                             shared styles (light/dark)
 ```
@@ -57,6 +60,11 @@ qbf.css                             shared styles (light/dark)
 ```bash
 deno test reimpl/tests/
 ```
+
+The UI surfaces (Quick Save, Find, Tabs, History, Settings, snapshots, batch
+save, folder guess) are additionally driven click-level over WebDriver BiDi
+against a temporary install — see `docs/phase6-implementation-notes.md` D4–D9
+for the recipes and results.
 
 ## Behavior notes (what is implemented)
 
@@ -72,8 +80,14 @@ deno test reimpl/tests/
   and settings resets.
 - **Tags**: QBF stores tags as trailing `#tokens` inside the bookmark title;
   `parseTitleTags`/`composeTitle` round-trip that format.
-- **Guess**: existing bookmark parent → most-used recent folder → home folder
-  → none (simple explainable rule; a new design, not QBF's learned scorer).
+- **Guess**: existing bookmark parent → (if "Smart folder guess" is on) the best
+  content match → most-used recent folder → home folder → none. The content
+  signals — how much of a folder's own bookmarks share the page's site, and how
+  many of the page's title/path words appear in the folder's or its ancestors'
+  names — are a new design, not QBF's learned scorer; the guess reports its
+  source so the UI can say why a folder was chosen. Applied in the main window
+  only (Quick Save keeps the simple rule). A settings switch turns the content
+  signals off entirely.
 - **URL save**: a URL field in Quick Save with `normalizeUrl` + title fetch via
   the background page.
 - **Settings**: only keys with a live effect in QBF 11.8 (dead keys are left

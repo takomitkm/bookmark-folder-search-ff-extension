@@ -1,4 +1,4 @@
-# HANDOFF — 延后项交接（2026-12-29，D4 完成后更新）
+# HANDOFF — 延后项交接（2026-12-29，D9 完成后更新）
 
 > 给下一个会话的开工包：当前状态、延后项清单（含 QBF 行为证据与验收标准）、本机验证环境与脚本配方、已知坑。
 > 本文随仓库推送；工作现场（脚本/XPI/实验数据）在本地 `S:\apps\llm\agentwork\qbf-reimpl\.tmp\`（gitignored，机器更换需按 §4 重建）。
@@ -6,12 +6,13 @@
 ## 1. 当前状态（接手前已核实）
 
 - 仓库：https://github.com/takomitkm/qbf-reimpl （public，Apache-2.0，`main`）
-- 本地工作树：`S:\apps\llm\agentwork\qbf-reimpl`，**干净**，远端 `main` = **`8d8c4c7`**。
+- 本地工作树：`S:\apps\llm\agentwork\qbf-reimpl`，**干净**，远端 `main` = **`5bfb950`**（+ 本 docs 提交）。
 - 已完成并推送：
   - 任务书 `docs/TASK.md`（用户原文）
   - Phase 1–5 报告：`docs/phase1…phase5-*.md`
-  - Phase 6 实现：D1–D3（`04d9366` / `7bd7833` / `9c96268`）、HANDOFF 包（`0d9e86d`）、D4（`751fdc2` + `9538523`）、D5 快照（`cef52cb` + docs）、D6 批量保存（`3aea56a` + docs）、**D7 Tabs 打磨**（`8d8c4c7`），实现记录 `docs/phase6-implementation-notes.md`
-- 验证状态：`deno test reimpl/tests/` → **55 passed / 0 failed**；`deno lint reimpl/src/` 干净；Firefox 162 BiDi 冒烟安装 OK。**D4/D5/D6/D7 均已做 BiDi DOM 级验证**（`browsingContext.create` 空标签 + `navigate` 可达 `moz-extension://`；`.tmp/scripts/p6_d4_dom*.py`、`p6_d5_dom.py`、`p6_d6_dom.py`、`p6_d7_dom.py` 全 PASS）。QBF 原扩展 UI 仍未点击级走查（§5.1）。
+  - Phase 6 实现：D1–D3（`04d9366` / `7bd7833` / `9c96268`）、HANDOFF 包（`0d9e86d`）、D4（`751fdc2` + `9538523`）、D5 快照（`cef52cb` + docs）、D6 批量保存（`3aea56a` + docs）、D7 Tabs 打磨（`8d8c4c7` + docs）、**D8 智能文件夹猜测**（`5bfb950`）。实现记录 `docs/phase6-implementation-notes.md`。
+  - **D9 UI 点击级自检**：`.tmp/scripts/p6_d9_dom.py`（gitignored）四表面串联全 PASS——Quick Save 保存→复核→Undo、Find 删除/还原/重命名、Tabs 切换/关闭/重开、History 重开。§3 延后清单 **D4–D9 至此全部完成**。
+- 验证状态：`deno test reimpl/tests/` → **60 passed / 0 failed**；`deno lint reimpl/src/` 干净；Firefox 162 BiDi 冒烟安装 OK。**D4–D9 均有 BiDi DOM 级验证 PASS**（`browsingContext.create` 空标签 + `navigate` 可达 `moz-extension://`；`.tmp/scripts/p6_d4_dom*.py`…`p6_d9_dom.py`）。QBF 原扩展 UI 仍未点击级走查（§5.1）。
 - 样本：QBF **v11.8.1**，SHA-256 `d7aaedfd00324af60b275b6084853be1746b6156f27d8a1242756ffca0cd50ed`（AMO file 5465498）；下载/校验见 `samples/README.md`。原 XPI 与解压树在 `.tmp/dl-qbf-11.8.1/`、`.tmp/x-qbf-11.8.1/`（**不入库**；上游 MIT，只引用不复刻）。
 - 用户口径（本任务线）：「自动继续后续任务，有问题再停下来」+「做一步推一步」（每个定义好的 diff 单独 commit + `env -u GITHUB_TOKEN git push`；GITHUB_TOKEN env 会 403）。
 
@@ -19,8 +20,8 @@
 
 - **MV3**（`background.scripts` + `type:module`；Firefox 不支持 MV3 `service_worker`）、Firefox ≥142、零第三方运行时依赖。
 - 入口：toolbar action → `quicksave.html`（Quick Save）；`toggle-qbf`（Ctrl+Shift+F）与工具栏右键菜单 → 单实例 `window.html`（Save/Find/Tabs/History/Settings 五视图）。
-- 纯逻辑模块（Deno 可测）：`src/core/{util,paths,search,save,undo,store,history,settings,snapshot}.js`；打分/排序/推荐规则/Undo 语义的规格在 `docs/phase5-implementation-spec.md` §2；设置/带/pin 规格在 `docs/phase6-implementation-notes.md` D4 段，快照/批存在 D5/D6 段。
-- 存储键：`recentFolders, folderUsageCounts, homeFolder, homePinIndex, quickLinks, qbfWindowBounds, lastSave(session)` + 活设置键（`saveCloseDelay, qsCloseDelay, qsEnterAutoSave, uiCornerStyle, showBorders, showModeEmojis, showButtonTooltips, themeMode, animationsDisabled, animationSpeed, snapshotSchedule, snapshotTime, snapshotRetention, snapshotBundleSettings, snapshotAutoDownload, snapshotLastRun`）+ D5 快照 `qbfSnapshot_<戳>.html`（可选 `qbfSnapshotSettings_<戳>.json`）。
+- 纯逻辑模块（Deno 可测）：`src/core/{util,paths,search,save,undo,store,history,settings,snapshot,recommend}.js`；打分/排序/推荐规则/Undo 语义的规格在 `docs/phase5-implementation-spec.md` §2；设置/带/pin 规格在 `docs/phase6-implementation-notes.md` D4 段，快照/批存在 D5/D6 段，内容信号在 D8 段。
+- 存储键：`recentFolders, folderUsageCounts, homeFolder, homePinIndex, quickLinks, qbfWindowBounds, lastSave(session)` + 活设置键（`saveCloseDelay, qsCloseDelay, qsEnterAutoSave, suggestEnhanced, uiCornerStyle, showBorders, showModeEmojis, showButtonTooltips, themeMode, animationsDisabled, animationSpeed, snapshotSchedule, snapshotTime, snapshotRetention, snapshotBundleSettings, snapshotAutoDownload, snapshotLastRun`）+ D5 快照 `qbfSnapshot_<戳>.html`（可选 `qbfSnapshotSettings_<戳>.json`）+ D7 `windowCustomNames`。
 - 撤销动作 kinds：`create/rename/move/move_rename/delete/delete_batch/close_tab` + D4 新增 `pins_reorder`（带 `quickLinks`+`homePinIndex` 快照）、`home_change`（带 `prevHome`）、`settings_reset`（带 `prev` 全量键快照）+ D6 新增 `multi_create`（带 `shots:[{bookmarkId,url,folderId}]`，逐个 remove）。
 
 ## 3. 延后项清单（按建议实施顺序，= 后续 diff）
@@ -51,13 +52,14 @@
 - 验证：Deno 单测 55 全绿；`p6_d7_dom.py` BiDi DOM PASS（两头、组行 "▣ Research" + 色点、折叠缩行且 reload 后仍在、重命名 → "Work" 标签 + windowCustomNames 落库）。
 - 注：QBF 的折叠态与 Quick Save Tabs 面板**共享**；reimpl 目前只在主窗口 Tabs 用该键（quicksave 未接入，见下"剩余"）。
 
-### D8 推荐增强（可选，最后做）
-- 做什么：在 D1 简单规则上叠加 QBF 式信号（不学习版）：URL 域名 ↔ 文件夹内书签域名重合、标题词干 ↔ 文件夹名重合；若做「学习」才需要 `folderWords` + 页面正文（`scripting.executeScript`/`tabs.executeScript` 读 innerText，E5 已实测可用）。**建议做到无页面正文为止**，页面正文读取需说明权限必要性（host `*://*/*` 已是 QBF 同款，但我们应尽量最小化）。
-- 证据：phase3 §6（六信号+权重+门槛、`utils-shared.js:411-571`、`stemWord` 词干、`heldScan` LRU）；**标注：规则是新设计，不得写成 QBF 原算法**。
-- 验收：纯函数（域名/词干打分）Deno 单测；可整体关闭。
+### ~~D8 推荐增强~~（✅ 完成，`5bfb950`）
+- 交付：`core/recommend.js`（纯，+5 测试）——**新设计非 QBF 原算法**（头注已标）：只取不需要 `folderWords` 学习库、也不需要页面正文的两条信号：domain（文件夹直属书签 host 与页面 host 重合率）+ name（页面标题/路径词与该夹及祖先名重合率），`score = 1.0*domain + 0.75*name × frecencyBoost`；`guessFolderEnhanced` 返回 `{folderId, source: existing|content|fallback|none}`。Settings > Saving 开关 `suggestEnhanced`（默认 on）可整体关闭。**范围=仅主窗口**（quicksave 的后台索引不带书签 URL，为其加内容信号违背 TASK.md §4 最小化；源码注释有取舍理由）。
+- 验证：Deno 单测 60 全绿；`p6_d8_dom.py` BiDi DOM PASS（curl.se 页选 Curl 夹、开关 off 后不选）。DOM 抓出两真 bug：`loadContext` 被扩展自身标签污染猜测（过滤同来源 tab）、init 未把光标落到猜测行（`state.sel` 缺失，Enter/Save 忽略猜测）。
 
-### D9 UI 点击级验证（reimpl 自身；见 §5 配方）
-- 给 reimpl 加一个 dev-only 自检页或 BiDi 可驱动的 DOM 测试路径，覆盖：Quick Save 保存→`bookmarks.search({url})` 复核→Undo；Find 删除/重命名；Tabs 切换/关闭；History 打开。
+### ~~D9 UI 点击级验证~~（✅ 完成，`.tmp/scripts/p6_d9_dom.py`）
+- 交付：一支脚本串联四表面（每步先播种再 reload，杜绝陈旧内存索引污染）：Quick Save（选夹→Shift+Enter 保存→`bookmarks.search` 复核→Ctrl+Z 归零+"Undone"）、Find（搜行→⌘⌫ 删→Ctrl+Z 还原→F2 重命名）、Tabs（Enter 切换、Close tab→Undo 重开、无误建书签）、History（访问+关标签→列出→Enter 重开）。**RESULT: PASS（4/4）**。
+- 环境坑（脚本侧）：QS 默认带=Home+前 3 Recent，播种要把目标夹设成 `homeFolder` 才会出现在默认列表；**后台标签定时器被 Firefox 节流**，Find 防抖类交互前要 `tabs.update({active:true})`。
+- 本任务线（HANDOFF §3）至此全部完成。剩余人工项见 §5。
 
 ## 4. 验证环境配方（本机重建方法）
 
@@ -79,9 +81,11 @@
 ## 5. 已知缺口与出路
 
 1. **QBF 原扩展 UI 未点击级验证**（Phase 3 结论是静态+局部实测）：QBF 的窗口只能由它自己的 command/menu（需真实用户手势）打开，`browsingContext.create` 直导航到其 `moz-extension://` 页会落回 about:blank。出路：(a) 用户手动装 QBF 走查，agent 记录；(b) OS 级输入自动化（重，暂不做）。
-2. **reimpl 自身可做点击级验证（已在 D4 落地并修正认知）**：BiDi **可以**驱动扩展自己的页面——`browsingContext.create` 先开空标签，再 `browsingContext.navigate` 到 `moz-extension://<uuid>/<page>`（create 时直接给扩展 URL 无效）；uuid 从 profile `prefs.js` 的 `extensions.webextensions.uuids` 读（注意值是转义 JSON，按 `user_pref("...uuids", "...")` 整段取出再反转义）。evaluate 的返回若不是页面侧 `JSON.stringify` 过的字符串，BiDi 会把它序列化成 pair-list——统一走 p4lib.evjson 的包裹姿势。配方见 `.tmp/scripts/p6_d4_dom*.py`。
+2. **reimpl 自身可做点击级验证（已在 D4 落地并修正认知）**：BiDi **可以**驱动扩展自己的页面——`browsingContext.create` 先开空标签，再 `browsingContext.navigate` 到 `moz-extension://<uuid>/<page>`（create 时直接给扩展 URL 无效）；uuid 从 profile `prefs.js` 的 `extensions.webextensions.uuids` 读（注意值是转义 JSON，按 `user_pref("...uuids", "...")` 整段取出再反转义）。evaluate 的返回若不是页面侧 `JSON.stringify` 过的字符串，BiDi 会把它序列化成 pair-list——统一走 p4lib.evjson 的包裹姿势。配方见 `.tmp/scripts/p6_d4_dom*.py`。**D9 补充纪律**：每步检查要**先播种后 reload**（页面内存索引/存储是打开时的快照）；驱动防抖/定时类交互前把目标标签 `tabs.update({active:true})`——**后台标签定时器被 Firefox 节流**，不置前时 100ms 防抖永远不触发（`p6_d9_dom.py` 踩实）。完整串联示例见该脚本。
 3. 未实测项（phase4 §5）：E4 `action.openPopup` 手势约束（FF<149）、E10 history/sessions 字段逐项、`storage.session` 跨 background 重载生命周期、多窗口 undo 不共享（静态结论）。~~E9 快照/可选权限流程~~：D5 已实测 `optional_permissions:["downloads"]` 装载 + `permissions.contains` 路径（BiDi DOM 验证里 autoDownload=false 分支）；`permissions.request` 弹窗分支仍需真人点一次（自动化无法批准浏览器级权限弹窗）。
 4. Phase 3 §12 开放问题：拖拽排序（D4 只做了键盘 ⌃⌘Alt+↑↓ 与右键菜单；拖拽路径未做，QBF 有 6px 阈值 ghost 拖拽）。
+5. D7 剩余：QBF 的折叠态与 Quick Save Tabs 面板**共享**（同一 sessions 键 `qbfTabsFolded`）；reimpl 只在主窗口读写该键，quicksave 的 Tabs 面板未接入（1:1 需同键同逻辑）。
+6. D8 剩余：内容信号只做在主窗口；Quick Save 弹窗保留 D1 规则（取舍见 `core/recommend.js` 头注），若未来要弹窗版，得先解决 `qbf:getIndex` 不带书签 URL 的问题。
 
 ## 6. 硬约束（每个 diff 都适用）
 
@@ -94,8 +98,8 @@
 
 ```bash
 cd S:\apps\llm\agentwork\qbf-reimpl
-git log --oneline -3        # 应为 8d8c4c7 开头；若 GitHub 更新过先 git pull
+git log --oneline -3        # 应为 5bfb950 之后的 docs 提交；若 GitHub 更新过先 git pull
 git status --porcelain      # 应为空
-deno test reimpl/tests/     # 55 passed
+deno test reimpl/tests/     # 60 passed
 deno lint reimpl/src/       # clean
 ```
